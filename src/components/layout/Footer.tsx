@@ -53,6 +53,7 @@ export function Footer() {
               <li><Link to="/videos" className="hover:text-[#D9A441]">Village Videos & Reels</Link></li>
               <li><Link to="/community" className="hover:text-[#D9A441]">Contribute / Suggest Place</Link></li>
               <li><Link to="/contact" className="hover:text-[#D9A441]">Contact Us</Link></li>
+              <li><Link to="/admin/login" className="text-[#FFF7E8]/75 hover:text-[#D9A441]">Admin Portal</Link></li>
             </ul>
           </div>
 

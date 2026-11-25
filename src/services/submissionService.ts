@@ -1,3 +1,5 @@
+import { getSupabaseClient, isSupabaseConfigured } from '../lib/supabase';
+
 export type SubmissionKind =
   | 'new-place'
   | 'photo-submission'
@@ -13,6 +15,7 @@ export interface SubmissionPayload {
   category: string;
   placeName?: string;
   description: string;
+  attachmentFile?: File | null;
   attachmentName?: string;
   attachmentSize?: number;
   attachmentType?: string;
@@ -27,11 +30,10 @@ export interface SubmissionResult {
   timestamp: string;
 }
 
-const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL as string | undefined;
-const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined;
+const COMMUNITY_UPLOADS_BUCKET = 'community-uploads';
 
 export function isBackendConfigured(): boolean {
-  return Boolean(SUPABASE_URL && SUPABASE_ANON_KEY);
+  return isSupabaseConfigured();
 }
 
 export function validateAttachment(file: File | null): string | null {
@@ -47,9 +49,17 @@ export function validateAttachment(file: File | null): string | null {
   return null;
 }
 
+function sanitizeStorageFileName(fileName: string): string {
+  const cleaned = fileName
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return cleaned.slice(0, 80) || 'upload.jpg';
+}
+
 /**
- * Submits community/contact entries to Supabase REST API if configured via
- * VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY, or transparently handles
+ * Submits community/contact entries to Supabase (`community_submissions` table and
+ * optional `community-uploads` Storage bucket) if configured, or transparently handles
  * local browser preview storage without pretending server persistence.
  */
 export async function submitVillageForm(payload: SubmissionPayload): Promise<SubmissionResult> {
@@ -58,33 +68,56 @@ export async function submitVillageForm(payload: SubmissionPayload): Promise<Sub
     throw new Error('Spam protection triggered. Submission rejected.');
   }
 
+  const fileError = validateAttachment(payload.attachmentFile ?? null);
+  if (fileError) {
+    throw new Error(fileError);
+  }
+
   const referenceId = `BR-${Date.now().toString(36).toUpperCase()}`;
   const timestamp = new Date().toISOString();
+  const supabase = getSupabaseClient();
 
-  if (SUPABASE_URL && SUPABASE_ANON_KEY) {
-    const response = await fetch(`${SUPABASE_URL.replace(/\/$/, '')}/rest/v1/community_submissions`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        apikey: SUPABASE_ANON_KEY,
-        Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
-        Prefer: 'return=minimal',
-      },
-      body: JSON.stringify({
-        reference_id: referenceId,
-        kind: payload.kind,
-        name: payload.name,
-        contact: payload.contact,
-        category: payload.category,
-        place_name: payload.placeName ?? null,
-        description: payload.description,
-        attachment_name: payload.attachmentName ?? null,
-        created_at: timestamp,
-      }),
+  if (supabase) {
+    let attachmentPath: string | null = null;
+
+    if (payload.attachmentFile) {
+      const safeName = sanitizeStorageFileName(payload.attachmentFile.name);
+      const storagePath = `submissions/${referenceId}-${safeName}`;
+      const { data: uploadData, error: uploadError } = await supabase.storage
+        .from(COMMUNITY_UPLOADS_BUCKET)
+        .upload(storagePath, payload.attachmentFile, {
+          contentType: payload.attachmentFile.type,
+          upsert: false,
+        });
+
+      if (uploadError) {
+        throw new Error(
+          `Photo upload failed (${uploadError.message}). Please try again without the photo or message us on Instagram.`
+        );
+      }
+
+      attachmentPath = uploadData.path;
+    }
+
+    const { error } = await supabase.from('community_submissions').insert({
+      reference_id: referenceId,
+      kind: payload.kind,
+      name: payload.name,
+      contact: payload.contact,
+      category: payload.category,
+      place_name: payload.placeName ?? null,
+      description: payload.description,
+      attachment_name: payload.attachmentName ?? payload.attachmentFile?.name ?? null,
+      attachment_path: attachmentPath,
+      attachment_size: payload.attachmentSize ?? payload.attachmentFile?.size ?? null,
+      attachment_type: payload.attachmentType ?? payload.attachmentFile?.type ?? null,
+      created_at: timestamp,
     });
 
-    if (!response.ok) {
-      throw new Error(`Backend rejected submission (${response.status}). Please try again or message us on Instagram.`);
+    if (error) {
+      throw new Error(
+        `Backend rejected submission (${error.message}). Please try again or message us on Instagram.`
+      );
     }
 
     return {
@@ -100,7 +133,8 @@ export async function submitVillageForm(payload: SubmissionPayload): Promise<Sub
   try {
     const existingRaw = localStorage.getItem('br_demo_submissions');
     const existing = existingRaw ? (JSON.parse(existingRaw) as unknown[]) : [];
-    existing.unshift({ ...payload, referenceId, timestamp });
+    const { attachmentFile: _ignoredFile, ...serializablePayload } = payload;
+    existing.unshift({ ...serializablePayload, referenceId, timestamp });
     localStorage.setItem('br_demo_submissions', JSON.stringify(existing.slice(0, 25)));
   } catch {
     // Ignore storage quota issues

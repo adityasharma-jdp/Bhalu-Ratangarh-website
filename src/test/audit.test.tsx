@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { SOCIAL_CONFIG } from '../config/social';
@@ -55,6 +55,10 @@ describe('Bhalu Ratangarh Digital Village — Full Functionality Audit', () => {
   beforeEach(() => {
     cleanup();
     localStorage.clear();
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
   });
 
   it('renders Homepage Hero with brand identity, 5 working CTAs, and Instagram promo section', () => {
@@ -123,6 +127,13 @@ describe('Bhalu Ratangarh Digital Village — Full Functionality Audit', () => {
       'href',
       expect.stringContaining('google.com/maps')
     );
+    const detailImg = screen.getByRole('img', { name: /Majisa Kirana Store/i });
+    const gridRow = detailImg.closest('.grid');
+    expect(gridRow).toHaveClass('md:grid-cols-[1.25fr_1fr]');
+    expect(gridRow?.children[0]).toHaveClass('min-w-0', 'overflow-hidden');
+    expect(detailImg.parentElement).toHaveClass('w-full', 'overflow-hidden');
+    expect(detailImg).toHaveClass('object-cover', 'object-center');
+    expect(gridRow?.children[1]).toHaveClass('min-w-0');
   });
 
   it('supports search and category filtering on Explore page', () => {
@@ -196,6 +207,10 @@ describe('Bhalu Ratangarh Digital Village — Full Functionality Audit', () => {
   });
 
   it('validates and submits Community and Contact forms transparently in Demo Mode', async () => {
+    vi.stubEnv('VITE_SUPABASE_URL', '');
+    vi.stubEnv('VITE_SUPABASE_PUBLISHABLE_KEY', '');
+    vi.stubEnv('VITE_SUPABASE_ANON_KEY', '');
+
     renderRoute('/community');
 
     // Empty submission triggers validation error

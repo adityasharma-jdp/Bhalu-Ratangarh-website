@@ -3,8 +3,16 @@ import { PageHeaderBanner } from '../components/layout/PageShell';
 import { DirectoryCard } from '../components/cards/DirectoryCard';
 import { institutionsData } from '../data/institutions';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
+import { useVillageLocations } from '../services/locationService';
 
 export default function Institutions() {
+  const liveLocations = useVillageLocations();
+  const staticSlugs = new Set(institutionsData.map((i) => i.slug));
+  const cmsInstitutions = liveLocations.filter(
+    (loc) => loc.category === 'Government' && !staticSlugs.has(loc.slug)
+  );
+  const allInstitutions = [...cmsInstitutions, ...institutionsData];
+
   useDocumentTitle(
     'Government & Public Institutions',
     'Official public institutions including Gram Panchayat Bhalu Ratangarh, Chamu, Jodhpur.'
@@ -23,8 +31,8 @@ export default function Institutions() {
       <section className="bg-mandana-pattern px-4 py-12 sm:px-6 lg:px-8">
         <div className="mx-auto max-w-6xl space-y-8">
           <div className="grid gap-6 lg:grid-cols-12">
-            <div className="lg:col-span-6">
-              {institutionsData.map((inst) => (
+            <div className="space-y-6 lg:col-span-6">
+              {allInstitutions.map((inst) => (
                 <DirectoryCard key={inst.id} item={inst} />
               ))}
             </div>

@@ -4,8 +4,16 @@ import { PageHeaderBanner } from '../components/layout/PageShell';
 import { DirectoryCard } from '../components/cards/DirectoryCard';
 import { shopsData } from '../data/shops';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
+import { useVillageLocations } from '../services/locationService';
 
 export default function Shops() {
+  const liveLocations = useVillageLocations();
+  const staticSlugs = new Set(shopsData.map((s) => s.slug));
+  const cmsShops = liveLocations.filter(
+    (loc) => loc.category === 'Shops' && !staticSlugs.has(loc.slug)
+  );
+  const allShops = [...cmsShops, ...shopsData];
+
   useDocumentTitle(
     'Local Shops',
     'Directory of local shops, kirana stores, and repair services in Bhalu Ratangarh, Jodhpur.'
@@ -43,7 +51,7 @@ export default function Shops() {
           </div>
 
           <div className="grid gap-6 md:grid-cols-2 lg:grid-cols-3">
-            {shopsData.map((shop) => (
+            {allShops.map((shop) => (
               <DirectoryCard key={shop.id} item={shop} />
             ))}
           </div>

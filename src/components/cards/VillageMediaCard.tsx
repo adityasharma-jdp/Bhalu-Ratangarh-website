@@ -35,13 +35,13 @@ export function VillageMediaImage({
 
   if (!hasError && src) {
     return (
-      <div className={`relative overflow-hidden bg-[#EAD8B5] ${aspectClass} ${className}`}>
+      <div className={`relative w-full overflow-hidden bg-[#EAD8B5] ${aspectClass} ${className}`}>
         <img
           src={src}
           alt={alt}
           loading="lazy"
           onError={() => setHasError(true)}
-          className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"
+          className="block h-full w-full object-cover object-center transition-transform duration-500 group-hover:scale-105"
         />
       </div>
     );
@@ -49,7 +49,7 @@ export function VillageMediaImage({
 
   return (
     <div
-      className={`relative flex items-center justify-center overflow-hidden bg-gradient-to-br from-[#FFF7E8] via-[#EAD8B5] to-[#DFC496] ${aspectClass} ${className}`}
+      className={`relative flex w-full items-center justify-center overflow-hidden bg-gradient-to-br from-[#FFF7E8] via-[#EAD8B5] to-[#DFC496] ${aspectClass} ${className}`}
       role="img"
       aria-label={alt}
     >
@@ -67,7 +67,7 @@ function FolkArtThemeIllustration({ theme }: { theme: MediaFallbackTheme }) {
   switch (theme) {
     case 'temple':
       return (
-        <svg viewBox="0 0 320 220" className="h-full w-full" fill="none" aria-hidden="true">
+        <svg viewBox="0 0 320 220" preserveAspectRatio="xMidYMid slice" className="block h-full w-full" fill="none" aria-hidden="true">
           <circle cx="255" cy="52" r="24" fill="#D9A441" opacity="0.7" />
           <path d="M0 185 Q80 165 160 180 T320 175 V220 H0 Z" fill="#B85C38" opacity="0.28" />
           <rect x="85" y="155" width="150" height="35" rx="3" fill="#EAD8B5" stroke="#702B32" strokeWidth="2.5" />
@@ -85,7 +85,7 @@ function FolkArtThemeIllustration({ theme }: { theme: MediaFallbackTheme }) {
       );
     case 'shop':
       return (
-        <svg viewBox="0 0 320 220" className="h-full w-full" fill="none" aria-hidden="true">
+        <svg viewBox="0 0 320 220" preserveAspectRatio="xMidYMid slice" className="block h-full w-full" fill="none" aria-hidden="true">
           <rect x="60" y="74" width="200" height="114" rx="4" fill="#FFF7E8" stroke="#702B32" strokeWidth="2.5" />
           {/* Striped Rajasthani Awning */}
           <path d="M50 74 L270 74 L260 100 L60 100 Z" fill="#B85C38" stroke="#702B32" strokeWidth="2" />
@@ -102,7 +102,7 @@ function FolkArtThemeIllustration({ theme }: { theme: MediaFallbackTheme }) {
       );
     case 'institution':
       return (
-        <svg viewBox="0 0 320 220" className="h-full w-full" fill="none" aria-hidden="true">
+        <svg viewBox="0 0 320 220" preserveAspectRatio="xMidYMid slice" className="block h-full w-full" fill="none" aria-hidden="true">
           <rect x="52" y="88" width="216" height="98" fill="#FFF7E8" stroke="#702B32" strokeWidth="2.5" />
           <path d="M40 88 L160 44 L280 88 Z" fill="#702B32" stroke="#D9A441" strokeWidth="2" />
           <circle cx="160" cy="68" r="9" fill="#D9A441" />
@@ -119,7 +119,7 @@ function FolkArtThemeIllustration({ theme }: { theme: MediaFallbackTheme }) {
       );
     case 'festival':
       return (
-        <svg viewBox="0 0 320 220" className="h-full w-full" fill="none" aria-hidden="true">
+        <svg viewBox="0 0 320 220" preserveAspectRatio="xMidYMid slice" className="block h-full w-full" fill="none" aria-hidden="true">
           <circle cx="160" cy="110" r="68" stroke="#702B32" strokeWidth="2.5" strokeDasharray="6 4" />
           <circle cx="160" cy="110" r="48" fill="#B85C38" opacity="0.22" stroke="#D9A441" strokeWidth="2.5" />
           <path d="M160 54 L176 94 L216 110 L176 126 L160 166 L144 126 L104 110 L144 94 Z" fill="#D9A441" stroke="#702B32" strokeWidth="2" />
@@ -129,7 +129,7 @@ function FolkArtThemeIllustration({ theme }: { theme: MediaFallbackTheme }) {
       );
     case 'social':
       return (
-        <svg viewBox="0 0 320 220" className="h-full w-full" fill="none" aria-hidden="true">
+        <svg viewBox="0 0 320 220" preserveAspectRatio="xMidYMid slice" className="block h-full w-full" fill="none" aria-hidden="true">
           <circle cx="160" cy="110" r="70" fill="#702B32" />
           <circle cx="160" cy="110" r="60" stroke="#D9A441" strokeWidth="2.5" strokeDasharray="5 4" />
           <path d="M160 66 L195 102 H125 L160 66 Z" fill="#D9A441" />
@@ -139,7 +139,7 @@ function FolkArtThemeIllustration({ theme }: { theme: MediaFallbackTheme }) {
       );
     default:
       return (
-        <svg viewBox="0 0 320 220" className="h-full w-full" fill="none" aria-hidden="true">
+        <svg viewBox="0 0 320 220" preserveAspectRatio="xMidYMid slice" className="block h-full w-full" fill="none" aria-hidden="true">
           <circle cx="250" cy="54" r="24" fill="#D9A441" opacity="0.8" />
           <path d="M0 162 Q80 138 160 156 T320 148 V220 H0 Z" fill="#B85C38" opacity="0.3" />
           <path d="M0 180 Q100 164 200 176 T320 170 V220 H0 Z" fill="#77805B" opacity="0.35" />

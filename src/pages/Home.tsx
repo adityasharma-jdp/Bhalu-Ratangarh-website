@@ -19,7 +19,8 @@ import {
   RajasthaniToranStrip,
 } from '../components/animations/MandanaMotifs';
 import { DirectoryCard } from '../components/cards/DirectoryCard';
-import { locations, VILLAGE_REGION_META } from '../data/locations';
+import { VILLAGE_REGION_META } from '../data/locations';
+import { useVillageLocations } from '../services/locationService';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
 
 const QUICK_EXPLORE_CARDS = [
@@ -79,7 +80,10 @@ export default function Home() {
     'Official digital village portal for Bhalu Ratangarh, Chamu, Jodhpur, Rajasthan.'
   );
 
-  const featuredPlaces = locations.filter((l) => l.id !== 'chamu-bhalu-regional-anchor').slice(0, 3);
+  const liveLocations = useVillageLocations();
+  const featuredPlaces = liveLocations
+    .filter((l) => l.id !== 'chamu-bhalu-regional-anchor')
+    .slice(0, 3);
 
   return (
     <div>

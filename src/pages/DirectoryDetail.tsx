@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import {
   MapPin,
@@ -14,12 +14,18 @@ import {
 import { PageHeaderBanner } from '../components/layout/PageShell';
 import { VillageMediaImage } from '../components/cards/VillageMediaCard';
 import { VerificationBadge } from '../components/cards/DirectoryCard';
-import { locations, LocationEntry } from '../data/locations';
+import { type LocationEntry } from '../data/locations';
 import { villageAreasData } from '../data/areas';
+import { useVillageLocations } from '../services/locationService';
 import { sharePage } from '../utils/share';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
+import { getSupabaseClient, resolveGalleryImageUrl } from '../lib/supabase';
+import type { PlaceImageRow } from '../services/cmsService';
 
-function findEntryBySlug(slug: string | undefined): LocationEntry | null {
+function findEntryBySlug(
+  locations: LocationEntry[],
+  slug: string | undefined
+): LocationEntry | null {
   if (!slug) return null;
   const direct = locations.find((l) => l.slug === slug);
   if (direct) return direct;
@@ -55,8 +61,38 @@ function findEntryBySlug(slug: string | undefined): LocationEntry | null {
 
 export default function DirectoryDetail() {
   const { slug } = useParams();
-  const entry = findEntryBySlug(slug);
+  const locations = useVillageLocations();
+  const entry = findEntryBySlug(locations, slug);
   const [copied, setCopied] = useState(false);
+  const [placePhotos, setPlacePhotos] = useState<PlaceImageRow[]>([]);
+
+  useEffect(() => {
+    let active = true;
+    const supabase = getSupabaseClient();
+    const isUuid = Boolean(
+      entry?.id &&
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(entry.id)
+    );
+    if (!supabase || !entry || !isUuid) {
+      setPlacePhotos([]);
+      return;
+    }
+
+    supabase
+      .from('place_images')
+      .select('*')
+      .eq('place_id', entry.id)
+      .order('sort_order', { ascending: true })
+      .then(({ data }) => {
+        if (active && data) {
+          setPlacePhotos(data);
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [entry?.id]);
 
   useDocumentTitle(
     entry ? entry.name : 'Place Not Found',
@@ -105,19 +141,19 @@ export default function DirectoryDetail() {
       <section className="bg-mandana-pattern px-4 py-12 sm:px-6 lg:px-8">
         <div className="mx-auto max-w-5xl">
           <div className="folk-card overflow-hidden rounded-3xl">
-            <div className="grid lg:grid-cols-12">
-              <div className="lg:col-span-5">
+            <div className="grid grid-cols-1 md:grid-cols-[1.25fr_1fr]">
+              <div className="min-w-0 w-full overflow-hidden bg-[#EAD8B5]">
                 <VillageMediaImage
                   src={entry.image}
                   alt={entry.name}
                   theme={entry.fallbackTheme}
                   label={entry.category}
-                  aspectClass="aspect-[4/3] h-full"
+                  aspectClass="aspect-[4/3] md:aspect-auto md:h-full md:min-h-[340px]"
                 />
               </div>
 
-              <div className="flex flex-col justify-between p-6 sm:p-8 lg:col-span-7">
-                <div>
+              <div className="flex min-w-0 flex-col justify-between p-6 sm:p-8">
+                <div className="min-w-0">
                   <div className="mb-4 flex flex-wrap items-center gap-2">
                     <VerificationBadge
                       status={entry.verificationStatus}
@@ -203,6 +239,33 @@ export default function DirectoryDetail() {
               </div>
             </div>
           </div>
+
+          {placePhotos.length > 0 && (
+            <div className="mt-8 rounded-2xl border border-[#D9A441]/50 bg-[#FFFDF8] p-6">
+              <h2 className="font-display text-lg font-bold text-[#702B32]">
+                Additional Place Photographs ({placePhotos.length})
+              </h2>
+              <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                {placePhotos.map((photo) => (
+                  <figure
+                    key={photo.id}
+                    className="overflow-hidden rounded-xl border border-[#EAD8B5] bg-white"
+                  >
+                    <img
+                      src={resolveGalleryImageUrl(photo.image_path)}
+                      alt={photo.caption ?? entry.name}
+                      className="h-48 w-full object-cover"
+                    />
+                    {photo.caption && (
+                      <figcaption className="px-3 py-2 text-xs text-[#6B5449]">
+                        {photo.caption}
+                      </figcaption>
+                    )}
+                  </figure>
+                ))}
+              </div>
+            </div>
+          )}
 
           <div className="mt-6">
             <Link

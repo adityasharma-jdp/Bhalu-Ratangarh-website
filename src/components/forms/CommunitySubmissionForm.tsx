@@ -100,6 +100,7 @@ export function CommunitySubmissionForm({
         category,
         placeName: placeName.trim() || undefined,
         description: description.trim(),
+        attachmentFile: attachment,
         attachmentName: attachment?.name,
         attachmentSize: attachment?.size,
         attachmentType: attachment?.type,

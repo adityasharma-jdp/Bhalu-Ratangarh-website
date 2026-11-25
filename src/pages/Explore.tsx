@@ -3,7 +3,8 @@ import { Link } from 'react-router-dom';
 import { Search, Map as MapIcon, X } from 'lucide-react';
 import { PageHeaderBanner } from '../components/layout/PageShell';
 import { DirectoryCard } from '../components/cards/DirectoryCard';
-import { locations, LocationCategory } from '../data/locations';
+import { type LocationCategory } from '../data/locations';
+import { useVillageLocations } from '../services/locationService';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
 
 type FilterType = 'All' | LocationCategory;
@@ -15,6 +16,7 @@ export default function Explore() {
     'Search and browse local shops, temples, Gram Panchayat, and landmarks in Bhalu Ratangarh.'
   );
 
+  const locations = useVillageLocations();
   const [category, setCategory] = useState<FilterType>('All');
   const [query, setQuery] = useState('');
 
@@ -29,7 +31,7 @@ export default function Explore() {
         loc.description.toLowerCase().includes(q);
       return catMatch && textMatch;
     });
-  }, [category, query]);
+  }, [locations, category, query]);
 
   return (
     <div>

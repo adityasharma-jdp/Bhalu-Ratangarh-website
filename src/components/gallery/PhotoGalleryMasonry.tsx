@@ -2,6 +2,11 @@ import { useEffect, useState } from 'react';
 import { ChevronLeft, ChevronRight, X, ZoomIn } from 'lucide-react';
 import { GalleryCategory, galleryPhotos, GalleryPhoto } from '../../data/gallery';
 import { VillageMediaImage } from '../cards/VillageMediaCard';
+import {
+  listPublishedGallery,
+  type GalleryRow,
+} from '../../services/cmsService';
+import { resolveGalleryImageUrl } from '../../lib/supabase';
 
 const GALLERY_CATEGORIES: GalleryCategory[] = [
   'All',
@@ -12,14 +17,59 @@ const GALLERY_CATEGORIES: GalleryCategory[] = [
   'Landscapes',
 ];
 
+function mapCmsPhoto(row: GalleryRow): GalleryPhoto {
+  const validCategories: Array<Exclude<GalleryCategory, 'All'>> = [
+    'Village Life',
+    'Temples',
+    'Shops & Markets',
+    'Festivals & Culture',
+    'Landscapes',
+  ];
+  const category = validCategories.includes(row.category as Exclude<GalleryCategory, 'All'>)
+    ? (row.category as Exclude<GalleryCategory, 'All'>)
+    : 'Village Life';
+
+  return {
+    id: row.id,
+    title: row.title,
+    hindiTitle: row.hindi_title ?? '',
+    category,
+    src: resolveGalleryImageUrl(row.image_path),
+    alt: row.title,
+    caption: row.location_name
+      ? `${row.description} (${row.location_name})`
+      : row.description,
+    aspectRatio: '4/3',
+    fallbackTheme: category === 'Temples' ? 'temple' : 'village',
+    uploaded: true,
+  };
+}
+
 export function PhotoGalleryMasonry() {
   const [selectedCategory, setSelectedCategory] = useState<GalleryCategory>('All');
   const [activeIndex, setActiveIndex] = useState<number | null>(null);
+  const [allPhotos, setAllPhotos] = useState<GalleryPhoto[]>(galleryPhotos);
+
+  useEffect(() => {
+    let active = true;
+    listPublishedGallery()
+      .then((rows) => {
+        if (!active || rows.length === 0) return;
+        const cmsItems = rows.map(mapCmsPhoto);
+        setAllPhotos([...cmsItems, ...galleryPhotos]);
+      })
+      .catch(() => {
+        // Keep static fallback photos if Supabase is unreachable
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const visiblePhotos: GalleryPhoto[] =
     selectedCategory === 'All'
-      ? galleryPhotos
-      : galleryPhotos.filter((p) => p.category === selectedCategory);
+      ? allPhotos
+      : allPhotos.filter((p) => p.category === selectedCategory);
 
   useEffect(() => {
     if (activeIndex === null) return;

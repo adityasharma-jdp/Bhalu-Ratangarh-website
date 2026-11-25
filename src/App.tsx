@@ -40,9 +40,11 @@ function PageLoader() {
   );
 }
 
-export function App() {
+const AdminRoutes = lazy(() => import('./components/admin/AdminRoutes'));
+
+function PublicWebsiteShell() {
   return (
-    <BrowserRouter>
+    <>
       <ScrollToTopOnNavigate />
       <div className="flex min-h-screen flex-col bg-[#FFF7E8] text-[#30251F]">
         <Navbar />
@@ -69,6 +71,19 @@ export function App() {
         <Footer />
         <FloatingBackToTop />
       </div>
+    </>
+  );
+}
+
+export function App() {
+  return (
+    <BrowserRouter>
+      <Suspense fallback={<PageLoader />}>
+        <Routes>
+          <Route path="/admin/*" element={<AdminRoutes />} />
+          <Route path="*" element={<PublicWebsiteShell />} />
+        </Routes>
+      </Suspense>
     </BrowserRouter>
   );
 }

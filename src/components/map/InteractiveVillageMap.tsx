@@ -22,11 +22,12 @@ import {
   X,
 } from 'lucide-react';
 import {
-  locations,
+  locations as staticLocations,
   LocationCategory,
   LocationEntry,
   VILLAGE_REGION_META,
 } from '../../data/locations';
+import { useVillageLocations } from '../../services/locationService';
 import { villageAreasData } from '../../data/areas';
 import { VillageMediaImage } from '../cards/VillageMediaCard';
 
@@ -77,9 +78,10 @@ interface NominatimResult {
 }
 
 export function InteractiveVillageMap() {
+  const locations = useVillageLocations();
   const [selectedCategory, setSelectedCategory] = useState<FilterCategory>('All');
   const [searchQuery, setSearchQuery] = useState('');
-  const [selectedEntry, setSelectedEntry] = useState<LocationEntry | null>(locations[0]);
+  const [selectedEntry, setSelectedEntry] = useState<LocationEntry | null>(staticLocations[0]);
   const [mapCenter, setMapCenter] = useState<[number, number]>([
     VILLAGE_REGION_META.regionalCenterLat,
     VILLAGE_REGION_META.regionalCenterLng,
@@ -124,7 +126,7 @@ export function InteractiveVillageMap() {
     }));
 
     return [...locations, ...areaAsLocations];
-  }, []);
+  }, [locations]);
 
   const filteredEntries = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();

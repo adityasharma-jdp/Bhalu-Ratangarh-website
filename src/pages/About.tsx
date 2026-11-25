@@ -1,13 +1,41 @@
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { BookOpen, MapPin, HeartHandshake } from 'lucide-react';
 import { PageHeaderBanner } from '../components/layout/PageShell';
 import { FolkReveal } from '../components/animations/MandanaMotifs';
 import { VillageMediaImage } from '../components/cards/VillageMediaCard';
-import { aboutSectionsData } from '../data/about';
+import { aboutSectionsData, type AboutStorySection } from '../data/about';
 import { VILLAGE_REGION_META } from '../data/locations';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
+import { listVillageInfo } from '../services/cmsService';
 
 export default function About() {
+  const [sections, setSections] = useState<AboutStorySection[]>(aboutSectionsData);
+
+  useEffect(() => {
+    let active = true;
+    listVillageInfo(false)
+      .then((rows) => {
+        if (!active || rows.length === 0) return;
+        setSections(
+          rows.map((r) => ({
+            id: r.id,
+            eyebrow: r.eyebrow,
+            title: r.title,
+            hindiTitle: r.hindi_title,
+            body: r.body,
+            editableNote: r.editable_note ?? undefined,
+          }))
+        );
+      })
+      .catch(() => {
+        // Retain static fallback on offline error
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   useDocumentTitle(
     'About Our Village — Our Roots, Our Identity',
     'Learn about the history, culture, festivals, and community heritage of Bhalu Ratangarh, Chamu, Jodhpur, Rajasthan.'
@@ -27,17 +55,17 @@ export default function About() {
         <div className="mx-auto max-w-6xl space-y-12">
           {/* Authentic Village Overview Card */}
           <FolkReveal>
-            <div className="folk-card grid overflow-hidden rounded-3xl lg:grid-cols-12">
-              <div className="lg:col-span-5">
+            <div className="folk-card grid grid-cols-1 overflow-hidden rounded-3xl lg:grid-cols-12">
+              <div className="min-w-0 w-full overflow-hidden bg-[#EAD8B5] lg:col-span-5">
                 <VillageMediaImage
                   src="/assets/festivals/village-heritage.jpg"
                   alt="Culture and heritage of Bhalu Ratangarh, Jodhpur"
                   theme="festival"
                   label="Village Heritage"
-                  aspectClass="aspect-[4/3] h-full"
+                  aspectClass="aspect-[4/3] lg:aspect-auto lg:h-full lg:min-h-[300px]"
                 />
               </div>
-              <div className="flex flex-col justify-center p-6 sm:p-8 lg:col-span-7">
+              <div className="flex min-w-0 flex-col justify-center p-6 sm:p-8 lg:col-span-7">
                 <span className="text-xs font-bold uppercase tracking-widest text-[#B85C38]">
                   Administrative & Cultural Profile
                 </span>
@@ -72,7 +100,7 @@ export default function About() {
 
           {/* Storytelling Sections */}
           <div className="grid gap-6 md:grid-cols-2">
-            {aboutSectionsData.map((section, idx) => (
+            {sections.map((section, idx) => (
               <FolkReveal key={section.id} delay={idx * 0.05}>
                 <article className="folk-card flex h-full flex-col justify-between rounded-2xl p-6 sm:p-7">
                   <div>

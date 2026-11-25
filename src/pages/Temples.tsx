@@ -4,8 +4,16 @@ import { PageHeaderBanner } from '../components/layout/PageShell';
 import { DirectoryCard } from '../components/cards/DirectoryCard';
 import { templesData } from '../data/temples';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
+import { useVillageLocations } from '../services/locationService';
 
 export default function Temples() {
+  const liveLocations = useVillageLocations();
+  const staticSlugs = new Set(templesData.map((t) => t.slug));
+  const cmsTemples = liveLocations.filter(
+    (loc) => loc.category === 'Temples' && !staticSlugs.has(loc.slug)
+  );
+  const allTemples = [...cmsTemples, ...templesData];
+
   useDocumentTitle(
     'Temples & Religious Places',
     'Discover Radha Krishna Temple, Baba Ramdev Temple, and Guru Maharaj Samadhi Sthal in Bhalu Ratangarh.'
@@ -42,7 +50,7 @@ export default function Temples() {
           </div>
 
           <div className="grid gap-6 md:grid-cols-2 lg:grid-cols-3">
-            {templesData.map((temple) => (
+            {allTemples.map((temple) => (
               <DirectoryCard key={temple.id} item={temple} />
             ))}
           </div>
