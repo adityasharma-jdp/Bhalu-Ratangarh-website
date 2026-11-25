@@ -1,0 +1,131 @@
+@import "tailwindcss";
+@import "leaflet/dist/leaflet.css";
+
+@layer base {
+  :root {
+    --color-maroon: #702B32;
+    --color-terracotta: #B85C38;
+    --color-mustard: #D9A441;
+    --color-sand: #EAD8B5;
+    --color-cream: #FFF7E8;
+    --color-indigo: #344C70;
+    --color-brown: #30251F;
+    --color-olive: #77805B;
+  }
+
+  html {
+    scroll-behavior: smooth;
+    font-family: 'Inter', 'Noto Sans Devanagari', system-ui, -apple-system, sans-serif;
+    background-color: #FFF7E8;
+    color: #30251F;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: 'Playfair Display', 'Noto Sans Devanagari', Georgia, serif;
+  }
+
+  .font-hindi {
+    font-family: 'Noto Sans Devanagari', 'Inter', sans-serif;
+  }
+}
+
+/* Traditional Rajasthani Mandana & Block-print textures */
+.bg-mandana-pattern {
+  background-color: #FFF7E8;
+  background-image:
+    radial-gradient(circle at 20px 20px, rgba(184, 92, 56, 0.08) 2px, transparent 2.5px),
+    radial-gradient(circle at 0px 0px, rgba(217, 164, 65, 0.09) 1.5px, transparent 2px);
+  background-size: 40px 40px;
+}
+
+.bg-haveli-arch-pattern {
+  background-image: radial-gradient(rgba(112, 43, 50, 0.06) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+
+.folk-border-top {
+  border-top: 3px solid #702B32;
+  box-shadow: inset 0 3px 0 #D9A441;
+}
+
+.folk-card {
+  background-color: #FFFDF8;
+  border: 1.5px solid #DFC89F;
+  box-shadow: 0 6px 24px -8px rgba(48, 37, 31, 0.12);
+}
+
+.folk-card:hover {
+  border-color: #B85C38;
+  box-shadow: 0 12px 32px -10px rgba(112, 43, 50, 0.2);
+}
+
+/* Custom Leaflet overrides to blend cleanly with Rajasthani palette */
+.leaflet-container {
+  font-family: 'Inter', 'Noto Sans Devanagari', sans-serif;
+  background-color: #EAD8B5;
+  z-index: 10;
+}
+
+.leaflet-popup-content-wrapper {
+  background: #FFFDF8;
+  color: #30251F;
+  border: 2px solid #702B32;
+  border-radius: 12px;
+  box-shadow: 0 10px 28px rgba(48, 37, 31, 0.22);
+}
+
+.leaflet-popup-tip {
+  background: #FFFDF8;
+  border: 1px solid #702B32;
+}
+
+/* Subtle folk animations respecting prefers-reduced-motion */
+@keyframes floatCloud {
+  0%, 100% {
+    transform: translateX(0px);
+  }
+  50% {
+    transform: translateX(18px);
+  }
+}
+
+@keyframes floatBird {
+  0%, 100% {
+    transform: translateY(0px) translateX(0px);
+  }
+  50% {
+    transform: translateY(-7px) translateX(10px);
+  }
+}
+
+@keyframes gentleRotate {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.animate-cloud-slow {
+  animation: floatCloud 18s ease-in-out infinite;
+}
+
+.animate-bird-float {
+  animation: floatBird 7s ease-in-out infinite;
+}
+
+.animate-mandala-slow {
+  animation: gentleRotate 90s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  .animate-cloud-slow,
+  .animate-bird-float,
+  .animate-mandala-slow {
+    animation: none !important;
+  }
+}
