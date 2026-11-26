@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link, NavLink, useLocation } from 'react-router-dom';
-import { Menu, X, Instagram, MapPin } from 'lucide-react';
+import { Menu, X, Instagram, MapPin, ShieldCheck } from 'lucide-react';
 import { SOCIAL_CONFIG } from '../../config/social';
 
 const PRIMARY_NAV_ITEMS = [
@@ -19,6 +19,7 @@ const SECONDARY_MOBILE_ITEMS = [
   { label: 'Village Areas & Nagar', to: '/areas' },
   { label: 'Public Institutions', to: '/institutions' },
   { label: 'Community Contributions', to: '/community' },
+  { label: 'Admin Portal', to: '/admin/login' },
 ];
 
 export function Navbar() {
@@ -83,8 +84,16 @@ export function Navbar() {
           ))}
         </nav>
 
-        {/* Desktop Instagram CTA + Mobile Toggle */}
+        {/* Desktop Admin + Instagram CTA + Mobile Toggle */}
         <div className="flex items-center gap-2">
+          <Link
+            to="/admin/login"
+            className="hidden items-center gap-1.5 rounded-xl border border-[#702B32]/30 bg-[#FFFDF8] px-3 py-2 text-xs font-semibold text-[#702B32] shadow-sm transition hover:bg-[#EAD8B5]/70 sm:inline-flex"
+          >
+            <ShieldCheck className="h-3.5 w-3.5 text-[#B85C38]" />
+            <span>Admin</span>
+          </Link>
+
           <a
             href={SOCIAL_CONFIG.instagram.profileUrl}
             target="_blank"
