@@ -1,7 +1,7 @@
 import { handleCreateOrder } from '../_lib/donationService.js';
 import { errorResponse, jsonResponse } from '../_lib/http.js';
-import { createRazorpayClientFromEnv } from '../_lib/razorpay.js';
 import { createSupabaseAdminClient } from '../_lib/supabaseAdmin.js';
+import { createYoupiClientFromEnv } from '../_lib/youpi.js';
 
 export async function POST(request: Request): Promise<Response> {
   try {
@@ -9,7 +9,7 @@ export async function POST(request: Request): Promise<Response> {
     const result = await handleCreateOrder(
       {
         supabase: createSupabaseAdminClient(),
-        razorpay: createRazorpayClientFromEnv(),
+        youpi: createYoupiClientFromEnv(),
       },
       body,
     );

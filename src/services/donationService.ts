@@ -1,7 +1,7 @@
 import { getSupabaseClient } from '../lib/supabase';
 import type { Database } from '../types/supabase';
 
-export const SUGGESTED_DONATION_AMOUNTS = [101, 251, 501, 1001, 2001] as const;
+export const SUGGESTED_DONATION_AMOUNTS = [51, 101, 251, 501, 1001] as const;
 
 export const DONATION_PURPOSE_OPTIONS = [
   'General Village Development',
@@ -16,6 +16,8 @@ export type DonationPurposeOption = (typeof DONATION_PURPOSE_OPTIONS)[number];
 
 export type DonationRow = Database['public']['Tables']['donations']['Row'];
 
+export type DonationPaymentStatus = 'PENDING' | 'OBSERVED' | 'PAID' | 'FAILED' | 'EXPIRED';
+
 export interface CreateDonationOrderRequest {
   donorName: string;
   donorPhone: string;
@@ -26,29 +28,36 @@ export interface CreateDonationOrderRequest {
 }
 
 export interface CreateDonationOrderResponse {
+  donationId: string;
   orderId: string;
+  paymentId: string;
+  checkoutUrl: string;
   amountPaise: number;
   amountInr: number;
   currency: 'INR';
-  keyId: string;
   receiptNumber: string;
   purpose: string;
   donorName: string;
-  donorEmail: string | null;
-  donorPhone: string;
 }
 
-export interface DonationReceiptResponse {
+export interface DonationStatusResponse {
   verified: boolean;
+  donationId: string;
   receiptNumber: string;
+  orderId: string;
+  paymentId: string | null;
   donorName: string;
   amountInr: number;
+  amountPaise: number;
   currency: string;
   purpose: string;
-  razorpayOrderId: string;
-  razorpayPaymentId: string | null;
-  paymentStatus: string;
+  paymentStatus: DonationPaymentStatus;
+  settlementStatus: string;
   paymentMethod: string | null;
+  utr: string | null;
+  gateway: string;
+  checkoutUrl: string | null;
+  paidAt: string | null;
   verifiedAt: string | null;
   createdAt: string;
   failureReason: string | null;
@@ -99,27 +108,14 @@ export async function createDonationOrder(
   return parseApiResponse<CreateDonationOrderResponse>(response);
 }
 
-export async function verifyDonationPayment(payload: {
-  razorpay_order_id: string;
-  razorpay_payment_id: string;
-  razorpay_signature: string;
-}): Promise<DonationReceiptResponse> {
-  const response = await fetch('/api/donations/verify-payment', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
-  return parseApiResponse<DonationReceiptResponse>(response);
-}
-
-export async function fetchDonationReceiptByOrderId(
+export async function fetchDonationStatusByOrderId(
   orderId: string,
-): Promise<DonationReceiptResponse> {
+): Promise<DonationStatusResponse> {
   const response = await fetch(
     `/api/donations/receipt?orderId=${encodeURIComponent(orderId)}`,
     { method: 'GET' },
   );
-  return parseApiResponse<DonationReceiptResponse>(response);
+  return parseApiResponse<DonationStatusResponse>(response);
 }
 
 export async function fetchPublicDonationSummary(): Promise<PublicDonationSummary> {
@@ -169,17 +165,20 @@ export function buildDonationsCsv(rows: DonationRow[]): string {
   const headers = [
     'Receipt Number',
     'Created At',
-    'Verified At',
+    'Paid At',
     'Donor Name',
     'Donor Phone',
     'Donor Email',
     'Amount (INR)',
     'Purpose',
-    'Status',
+    'Payment Status',
+    'Settlement Status',
     'Verified',
     'Payment Method',
-    'Razorpay Order ID',
-    'Razorpay Payment ID',
+    'Gateway',
+    'Order ID',
+    'Payment Reference',
+    'UTR',
     'Failure Reason',
   ];
 
@@ -187,22 +186,25 @@ export function buildDonationsCsv(rows: DonationRow[]): string {
     [
       row.receipt_number,
       row.created_at,
-      row.verified_at,
+      row.paid_at ?? row.verified_at,
       row.donor_name,
       row.donor_phone,
       row.donor_email,
       row.amount_inr,
       row.purpose,
       row.payment_status,
+      row.settlement_status,
       row.is_verified,
       row.payment_method,
-      row.razorpay_order_id,
-      row.razorpay_payment_id,
+      row.gateway,
+      row.order_id,
+      row.payment_id,
+      row.utr,
       row.failure_reason,
     ]
       .map(escapeCsvCell)
       .join(','),
   );
 
-  return [headers.join(','), ...lines].join('\n');
+  return [headers.map(escapeCsvCell).join(','), ...lines].join('\r\n');
 }

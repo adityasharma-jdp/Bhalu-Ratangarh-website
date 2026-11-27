@@ -1,37 +1,42 @@
 import { createHmac } from 'node:crypto';
 import { render, screen, waitFor } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import userEvent from '@testing-library/user-event';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Database } from '../types/supabase';
 import {
   handleCreateOrder,
-  handleGetReceipt,
-  handleVerifyPayment,
-  handleWebhook,
+  handleGetDonationStatus,
+  handleYoupiWebhook,
   type DonationServiceDeps,
 } from '../../api/_lib/donationService';
-import { assertTestModeKey, type RazorpayClient } from '../../api/_lib/razorpay';
+import type { YoupiClient } from '../../api/_lib/youpi';
 import { buildDonationReceiptHtml } from '../utils/receiptGenerator';
 import Donate from '../pages/Donate';
+import DonateStatus from '../pages/DonateStatus';
 import AdminDonations from '../pages/admin/AdminDonations';
+import { AdminAuthProvider } from '../context/AdminAuthContext';
 import { buildDonationsCsv } from '../services/donationService';
 
-const TEST_KEY_ID = 'rzp_test_1234567890';
-const TEST_KEY_SECRET = 'test_secret_abcdef';
-const TEST_WEBHOOK_SECRET = 'whsec_test_123456';
+const TEST_MERCHANT_ID = '00000000-0000-0000-0000-000000000001';
+const TEST_WEBHOOK_SECRET = 'youpi_whsec_test_123456';
 
-function signPayment(orderId: string, paymentId: string, secret = TEST_KEY_SECRET): string {
-  return createHmac('sha256', secret).update(`${orderId}|${paymentId}`).digest('hex');
+function signWebhookV1(rawBody: string, secret = TEST_WEBHOOK_SECRET): string {
+  return 'sha256=' + createHmac('sha256', secret).update(rawBody, 'utf8').digest('hex');
 }
 
-function signWebhook(rawBody: string, secret = TEST_WEBHOOK_SECRET): string {
-  return createHmac('sha256', secret).update(rawBody, 'utf8').digest('hex');
+function signWebhookV2(rawBody: string, timestamp: string, secret = TEST_WEBHOOK_SECRET): string {
+  return (
+    'sha256=' +
+    createHmac('sha256', secret).update(`${timestamp}.${rawBody}`, 'utf8').digest('hex')
+  );
 }
 
 interface InMemoryStore {
   donations: Array<Database['public']['Tables']['donations']['Row']>;
-  webhookEvents: Array<Database['public']['Tables']['webhook_events']['Row']>;
+  paymentTransactions: Array<Database['public']['Tables']['payment_transactions']['Row']>;
+  webhookDeliveries: Array<Database['public']['Tables']['webhook_deliveries']['Row']>;
 }
 
 function createInMemorySupabase(store: InMemoryStore): SupabaseClient<Database> {
@@ -42,16 +47,24 @@ function createInMemorySupabase(store: InMemoryStore): SupabaseClient<Database> 
     return rows.filter((row) => filters.every((f) => row[f.col] === f.val));
   }
 
-  function makeTableBuilder(table: 'donations' | 'webhook_events') {
+  function makeTableBuilder(
+    table: 'donations' | 'payment_transactions' | 'webhook_deliveries',
+  ) {
     const filters: Array<{ col: string; val: unknown }> = [];
     let pendingInsert: Record<string, unknown> | null = null;
     let pendingUpdate: Record<string, unknown> | null = null;
 
+    const getList = () => {
+      if (table === 'donations') return store.donations;
+      if (table === 'payment_transactions') return store.paymentTransactions;
+      return store.webhookDeliveries;
+    };
+
     const executeSelect = () => {
-      const list = (table === 'donations' ? store.donations : store.webhookEvents) as unknown as Array<
-        Record<string, unknown>
-      >;
-      return applyFilters(list, filters);
+      return applyFilters(
+        getList() as unknown as Array<Record<string, unknown>>,
+        filters,
+      );
     };
 
     const builder = {
@@ -82,8 +95,8 @@ function createInMemorySupabase(store: InMemoryStore): SupabaseClient<Database> 
       },
       async execute() {
         if (pendingInsert) {
+          const now = new Date().toISOString();
           if (table === 'donations') {
-            const now = new Date().toISOString();
             const amountPaise = Number(pendingInsert.amount_paise);
             const row: Database['public']['Tables']['donations']['Row'] = {
               id: `don_${store.donations.length + 1}`,
@@ -96,13 +109,17 @@ function createInMemorySupabase(store: InMemoryStore): SupabaseClient<Database> 
               currency: 'INR',
               purpose: String(pendingInsert.purpose),
               notes: (pendingInsert.notes as string | null) ?? null,
-              razorpay_order_id: String(pendingInsert.razorpay_order_id),
-              razorpay_payment_id: (pendingInsert.razorpay_payment_id as string | null) ?? null,
-              razorpay_signature: (pendingInsert.razorpay_signature as string | null) ?? null,
-              payment_status: String(pendingInsert.payment_status ?? 'created'),
+              order_id: String(pendingInsert.order_id),
+              payment_id: (pendingInsert.payment_id as string | null) ?? null,
               payment_method: (pendingInsert.payment_method as string | null) ?? null,
+              payment_status: String(pendingInsert.payment_status ?? 'PENDING'),
+              settlement_status: String(pendingInsert.settlement_status ?? 'NOT_APPLICABLE'),
+              utr: (pendingInsert.utr as string | null) ?? null,
+              gateway: String(pendingInsert.gateway ?? 'YOUPI_PG'),
+              checkout_url: (pendingInsert.checkout_url as string | null) ?? null,
               failure_reason: (pendingInsert.failure_reason as string | null) ?? null,
               is_verified: Boolean(pendingInsert.is_verified ?? false),
+              paid_at: (pendingInsert.paid_at as string | null) ?? null,
               verified_at: (pendingInsert.verified_at as string | null) ?? null,
               created_at: now,
               updated_at: now,
@@ -111,42 +128,68 @@ function createInMemorySupabase(store: InMemoryStore): SupabaseClient<Database> 
             return { data: [row], error: null };
           }
 
-          const exists = store.webhookEvents.some(
-            (evt) => evt.event_id === String(pendingInsert?.event_id),
+          if (table === 'payment_transactions') {
+            const exists = store.paymentTransactions.some(
+              (tx) => tx.gateway_event_id === String(pendingInsert?.gateway_event_id),
+            );
+            if (exists) {
+              return { data: [], error: { code: '23505', message: 'duplicate key value' } };
+            }
+            const row: Database['public']['Tables']['payment_transactions']['Row'] = {
+              id: `tx_${store.paymentTransactions.length + 1}`,
+              donation_id: String(pendingInsert.donation_id),
+              gateway_payment_id: String(pendingInsert.gateway_payment_id),
+              gateway_order_id: String(pendingInsert.gateway_order_id),
+              gateway_event_id: String(pendingInsert.gateway_event_id),
+              event_type: String(pendingInsert.event_type),
+              amount_paise: Number(pendingInsert.amount_paise),
+              currency: String(pendingInsert.currency ?? 'INR'),
+              payment_status: String(pendingInsert.payment_status),
+              settlement_status: String(pendingInsert.settlement_status),
+              utr: (pendingInsert.utr as string | null) ?? null,
+              created_at: now,
+            };
+            store.paymentTransactions.push(row);
+            return { data: [row], error: null };
+          }
+
+          const exists = store.webhookDeliveries.some(
+            (evt) => evt.delivery_id === String(pendingInsert?.delivery_id),
           );
           if (exists) {
             return { data: [], error: { code: '23505', message: 'duplicate key value' } };
           }
-          const now = new Date().toISOString();
-          const row: Database['public']['Tables']['webhook_events']['Row'] = {
-            id: `evt_${store.webhookEvents.length + 1}`,
-            event_id: String(pendingInsert.event_id),
+          const deliveryRow: Database['public']['Tables']['webhook_deliveries']['Row'] = {
+            id: `wh_${store.webhookDeliveries.length + 1}`,
+            delivery_id: String(pendingInsert.delivery_id),
             event_type: String(pendingInsert.event_type),
-            razorpay_order_id: (pendingInsert.razorpay_order_id as string | null) ?? null,
-            razorpay_payment_id: (pendingInsert.razorpay_payment_id as string | null) ?? null,
-            signature_valid: Boolean(pendingInsert.signature_valid),
+            order_id: (pendingInsert.order_id as string | null) ?? null,
+            signature_valid: Boolean(pendingInsert.signature_valid ?? false),
             processing_status: String(pendingInsert.processing_status ?? 'received'),
-            payload: (pendingInsert.payload ?? {}) as Database['public']['Tables']['webhook_events']['Row']['payload'],
+            payload: (pendingInsert.payload as Database['public']['Tables']['webhook_deliveries']['Row']['payload']) ?? {},
             error_message: (pendingInsert.error_message as string | null) ?? null,
             received_at: now,
-            processed_at: (pendingInsert.processed_at as string | null) ?? null,
+            processed_at: null,
           };
-          store.webhookEvents.push(row);
-          return { data: [row], error: null };
+          store.webhookDeliveries.push(deliveryRow);
+          return { data: [deliveryRow], error: null };
         }
 
         if (pendingUpdate) {
-          const matched = executeSelect();
-          for (const row of matched) {
-            Object.assign(row, pendingUpdate, { updated_at: new Date().toISOString() });
+          const matches = executeSelect();
+          for (const item of matches) {
+            Object.assign(item, pendingUpdate, { updated_at: new Date().toISOString() });
           }
-          return { data: matched, error: null };
+          return { data: matches, error: null };
         }
 
         return { data: executeSelect(), error: null };
       },
-      then(onFulfilled: (value: { data: unknown; error: unknown }) => unknown) {
-        return builder.execute().then(onFulfilled);
+      then(
+        resolve: (value: { data: unknown[]; error: unknown }) => void,
+        reject?: (reason?: unknown) => void,
+      ) {
+        return builder.execute().then(resolve, reject);
       },
     };
 
@@ -154,352 +197,403 @@ function createInMemorySupabase(store: InMemoryStore): SupabaseClient<Database> 
   }
 
   return {
-    from(table: 'donations' | 'webhook_events') {
+    from(table: 'donations' | 'payment_transactions' | 'webhook_deliveries') {
       return makeTableBuilder(table);
     },
   } as unknown as SupabaseClient<Database>;
 }
 
-function createMockRazorpay(
-  paymentOverrides: Partial<{
-    status: string;
-    amount: number;
-    currency: string;
-    order_id: string;
-    method: string;
-    error_description: string;
-  }> = {},
-): RazorpayClient {
-  let orderCounter = 1;
+function createMockYoupi(overrides?: Partial<{ status: string; settlementState: string; amountPaise: number; utr: string }>): YoupiClient {
   return {
-    keyId: TEST_KEY_ID,
-    keySecret: TEST_KEY_SECRET,
+    apiUrl: 'https://pay.test.local',
+    merchantId: TEST_MERCHANT_ID,
     webhookSecret: TEST_WEBHOOK_SECRET,
-    async createOrder(input) {
+    async createPayment(input) {
+      const paise = Math.round(Number(input.amount) * 100);
+      const paymentId = `youpi_pay_${Math.random().toString(36).slice(2, 10)}`;
       return {
-        id: `order_test_${orderCounter++}`,
+        paymentId,
+        orderId: input.orderId,
         amount: input.amount,
-        currency: input.currency,
-        receipt: input.receipt,
-        status: 'created',
+        amountPaise: String(paise),
+        currency: 'INR',
+        status: 'INITIATED',
+        queuePosition: 0,
+        checkoutUrl: `https://pay.test.local/checkout/${paymentId}`,
       };
     },
     async fetchPayment(paymentId) {
       return {
-        id: paymentId,
-        order_id: paymentOverrides.order_id ?? 'order_test_1',
-        amount: paymentOverrides.amount ?? 50100,
-        currency: paymentOverrides.currency ?? 'INR',
-        status: paymentOverrides.status ?? 'captured',
-        method: paymentOverrides.method ?? 'upi',
-        error_description: paymentOverrides.error_description ?? null,
+        paymentId,
+        orderId: 'BRG-ORD-TEST',
+        amount: '501.00',
+        amountPaise: String(overrides?.amountPaise ?? 50100),
+        currency: 'INR',
+        status: (overrides?.status ?? 'INITIATED') as 'INITIATED',
+        settlementState: overrides?.settlementState ?? 'NOT_APPLICABLE',
+        method: 'UPI',
+        utr: overrides?.utr ?? null,
       };
     },
   };
 }
 
-vi.mock('../context/AdminAuthContext', () => ({
-  useAdminAuth: () => ({
-    user: { email: 'adityasankhi20@gmail.com' },
-    profile: { full_name: 'Aditya Sankhi', email: 'adityasankhi20@gmail.com', role: 'Super Admin' },
-    signOut: vi.fn(),
-  }),
-}));
-
-vi.mock('../lib/supabase', () => ({
-  getSupabaseClient: () => ({
-    rpc: vi.fn().mockResolvedValue({
-      data: {
-        total_collected_inr: 1502,
-        verified_transactions_count: 2,
-        verified_donors_count: 2,
-        by_purpose: [
-          { purpose: 'Education & School Support', total_inr: 1001, count: 1 },
-          { purpose: 'General Village Development', total_inr: 501, count: 1 },
-        ],
-        recent_verified: [
-          {
-            donor_first_name: 'Ramesh',
-            amount_inr: 1001,
-            purpose: 'Education & School Support',
-            verified_at: '2026-11-27T04:00:00.000Z',
-          },
-        ],
-      },
-      error: null,
-    }),
-    from: vi.fn(() => ({
-      select: vi.fn(() => ({
-        order: vi.fn().mockResolvedValue({ data: [], error: null }),
-      })),
-    })),
-  }),
-}));
-
-describe('Razorpay Village Development Donation System', () => {
+describe('YOUPI PG Village Development Donation System', () => {
   let store: InMemoryStore;
   let deps: DonationServiceDeps;
 
   beforeEach(() => {
-    store = { donations: [], webhookEvents: [] };
+    store = { donations: [], paymentTransactions: [], webhookDeliveries: [] };
     deps = {
       supabase: createInMemorySupabase(store),
-      razorpay: createMockRazorpay(),
+      youpi: createMockYoupi(),
     };
     window.sessionStorage.clear();
+    vi.restoreAllMocks();
   });
 
-  it('1. handles successful payment end-to-end and generates non-80G receipt', async () => {
+  it('1. creates pending donation, unique order ID, and YOUPI checkout URL', async () => {
     const order = await handleCreateOrder(deps, {
-      donorName: 'Ramesh Bishnoi',
+      donorName: 'Ramesh Choudhary',
       donorPhone: '9876543210',
       donorEmail: 'ramesh@example.com',
       amountInr: 501,
       purpose: 'Education & School Support',
     });
 
-    expect(order.orderId).toBe('order_test_1');
+    expect(order.orderId).toMatch(/^BRG-ORD-/);
+    expect(order.checkoutUrl).toContain('https://pay.test.local/checkout/');
     expect(order.amountPaise).toBe(50100);
-    expect(order.keyId).toBe(TEST_KEY_ID);
+    expect(store.donations).toHaveLength(1);
+    expect(store.donations[0].payment_status).toBe('PENDING');
+    expect(store.donations[0].settlement_status).toBe('NOT_APPLICABLE');
     expect(store.donations[0].is_verified).toBe(false);
-
-    const paymentId = 'pay_test_success_1';
-    const signature = signPayment(order.orderId, paymentId);
-    const receipt = await handleVerifyPayment(deps, {
-      razorpay_order_id: order.orderId,
-      razorpay_payment_id: paymentId,
-      razorpay_signature: signature,
-    });
-
-    expect(receipt.verified).toBe(true);
-    expect(receipt.paymentStatus).toBe('captured');
-    expect(receipt.amountInr).toBe(501);
-    expect(store.donations[0].is_verified).toBe(true);
-
-    const html = buildDonationReceiptHtml(receipt);
-    expect(html).toContain('Bhalu Ratangarh Village Development Fund');
-    expect(html).toContain(receipt.receiptNumber);
-    expect(html).toContain('does not claim 80G');
+    expect(store.donations[0].gateway).toBe('YOUPI_PG');
   });
 
-  it('2. records failed payments cleanly without marking them verified', async () => {
+  it('2. rejects invalid donation amount or donor inputs', async () => {
+    await expect(
+      handleCreateOrder(deps, {
+        donorName: 'A',
+        donorPhone: '123',
+        amountInr: 0,
+        purpose: 'General Village Development',
+      }),
+    ).rejects.toThrow();
+
+    await expect(
+      handleCreateOrder(deps, {
+        donorName: 'Suresh',
+        donorPhone: '9876543210',
+        amountInr: 999999,
+        purpose: 'General Village Development',
+      }),
+    ).rejects.toThrow('Donation amount must be between');
+  });
+
+  it('3. marks OBSERVED_SUCCESS as OBSERVED (NOT PAID) and RECONCILED as PAID with UTR', async () => {
     const order = await handleCreateOrder(deps, {
-      donorName: 'Sita Devi',
-      donorPhone: '9876543211',
-      amountInr: 251,
+      donorName: 'Mahendra Rathore',
+      donorPhone: '9829012345',
+      amountInr: 1001,
       purpose: 'Water & Sanitation',
     });
 
-    const webhookPayload = JSON.stringify({
-      id: 'evt_failed_1',
-      event: 'payment.failed',
-      payload: {
-        payment: {
-          entity: {
-            id: 'pay_failed_1',
-            order_id: order.orderId,
-            amount: 25100,
-            currency: 'INR',
-            status: 'failed',
-            method: 'upi',
-            error_description: 'UPI collect request expired',
-          },
-        },
-      },
+    // Step A: Observation event arrives
+    const observedBody = JSON.stringify({
+      event: 'OBSERVED_SUCCESS',
+      deliveryId: 'deliv_obs_1',
+      timestamp: 1732700000000,
+      paymentId: order.paymentId,
+      orderId: order.orderId,
+      amount: '1001.00',
+      amountPaise: 100100,
+      currency: 'INR',
+      method: 'UPI',
+      utr: '432109876543',
+      settlementState: 'NOT_RECONCILED',
+    });
+    const obsTs = '1732700000000';
+    const obsRes = await handleYoupiWebhook(deps, {
+      rawBody: observedBody,
+      signature: signWebhookV1(observedBody),
+      signatureV2: signWebhookV2(observedBody, obsTs),
+      timestamp: obsTs,
+      deliveryIdHeader: 'deliv_obs_1',
+      eventHeader: 'OBSERVED_SUCCESS',
     });
 
-    const res = await handleWebhook(deps, {
-      rawBody: webhookPayload,
-      signature: signWebhook(webhookPayload),
-    });
-
-    expect(res.status).toBe('failed');
-    expect(store.donations[0].payment_status).toBe('failed');
+    expect(obsRes.status).toBe('OBSERVED');
+    expect(store.donations[0].payment_status).toBe('OBSERVED');
+    expect(store.donations[0].settlement_status).toBe('NOT_RECONCILED');
     expect(store.donations[0].is_verified).toBe(false);
-    expect(store.donations[0].failure_reason).toBe('UPI collect request expired');
+    expect(store.donations[0].utr).toBe('432109876543');
+
+    const observedStatus = await handleGetDonationStatus(
+      { supabase: deps.supabase },
+      { orderId: order.orderId },
+    );
+    expect(observedStatus?.verified).toBe(false);
+    expect(observedStatus?.paymentStatus).toBe('OBSERVED');
+
+    // Step B: Reconciliation event arrives
+    const reconciledBody = JSON.stringify({
+      event: 'RECONCILED',
+      deliveryId: 'deliv_rec_1',
+      timestamp: 1732700060000,
+      paymentId: order.paymentId,
+      orderId: order.orderId,
+      amount: '1001.00',
+      amountPaise: 100100,
+      currency: 'INR',
+      method: 'UPI',
+      utr: '432109876543',
+      completedAt: '2026-11-27T12:00:00.000Z',
+      settlementState: 'RECONCILED',
+    });
+    const recTs = '1732700060000';
+    const recRes = await handleYoupiWebhook(deps, {
+      rawBody: reconciledBody,
+      signature: signWebhookV1(reconciledBody),
+      signatureV2: signWebhookV2(reconciledBody, recTs),
+      timestamp: recTs,
+      deliveryIdHeader: 'deliv_rec_1',
+      eventHeader: 'RECONCILED',
+    });
+
+    expect(recRes.status).toBe('PAID');
+    expect(store.donations[0].payment_status).toBe('PAID');
+    expect(store.donations[0].settlement_status).toBe('RECONCILED');
+    expect(store.donations[0].is_verified).toBe(true);
+    expect(store.donations[0].paid_at).toBe('2026-11-27T12:00:00.000Z');
+    expect(store.paymentTransactions).toHaveLength(2);
+
+    // Duplicate delivery must be idempotent
+    const dupRes = await handleYoupiWebhook(deps, {
+      rawBody: reconciledBody,
+      signature: signWebhookV1(reconciledBody),
+      signatureV2: signWebhookV2(reconciledBody, recTs),
+      timestamp: recTs,
+      deliveryIdHeader: 'deliv_rec_1',
+      eventHeader: 'RECONCILED',
+    });
+    expect(dupRes.duplicate).toBe(true);
+    expect(store.paymentTransactions).toHaveLength(2);
   });
 
-  it('3. enforces webhook idempotency and ignores duplicate webhook events', async () => {
+  it('4. rejects invalid webhook signature, mismatched amount, and handles FAILED/EXPIRED', async () => {
     const order = await handleCreateOrder(deps, {
-      donorName: 'Mahendra Singh',
-      donorPhone: '9876543212',
-      amountInr: 1001,
+      donorName: 'Kishan Lal',
+      donorPhone: '9876501234',
+      amountInr: 251,
       purpose: 'Temple & Cultural Heritage',
     });
 
-    const webhookPayload = JSON.stringify({
-      id: 'evt_captured_dup_1',
-      event: 'payment.captured',
-      payload: {
-        payment: {
-          entity: {
-            id: 'pay_cap_1',
-            order_id: order.orderId,
-            amount: 100100,
-            currency: 'INR',
-            status: 'captured',
-            method: 'card',
-          },
-        },
-      },
-    });
-    const sig = signWebhook(webhookPayload);
-
-    const first = await handleWebhook(deps, { rawBody: webhookPayload, signature: sig });
-    const second = await handleWebhook(deps, { rawBody: webhookPayload, signature: sig });
-
-    expect(first.duplicate).toBe(false);
-    expect(first.status).toBe('captured');
-    expect(second.duplicate).toBe(true);
-    expect(store.webhookEvents).toHaveLength(1);
-    expect(store.donations).toHaveLength(1);
-    expect(store.donations[0].is_verified).toBe(true);
-  });
-
-  it('4. rejects invalid payment signatures and invalid webhook signatures', async () => {
-    const order = await handleCreateOrder(deps, {
-      donorName: 'Karan Rathore',
-      donorPhone: '9876543213',
-      amountInr: 501,
-      purpose: 'General Village Development',
+    const badSigBody = JSON.stringify({
+      event: 'RECONCILED',
+      paymentId: order.paymentId,
+      orderId: order.orderId,
+      amountPaise: 25100,
+      currency: 'INR',
+      settlementState: 'RECONCILED',
     });
 
     await expect(
-      handleVerifyPayment(deps, {
-        razorpay_order_id: order.orderId,
-        razorpay_payment_id: 'pay_tampered_1',
-        razorpay_signature: 'invalid_signature_hex',
+      handleYoupiWebhook(deps, {
+        rawBody: badSigBody,
+        signature: 'sha256=deadbeef',
+        deliveryIdHeader: 'deliv_bad_sig',
       }),
-    ).rejects.toThrow('Invalid Razorpay payment signature');
+    ).rejects.toThrow('Invalid YOUPI PG webhook signature');
 
+    const mismatchBody = JSON.stringify({
+      event: 'RECONCILED',
+      paymentId: order.paymentId,
+      orderId: order.orderId,
+      amountPaise: 100,
+      currency: 'INR',
+      settlementState: 'RECONCILED',
+    });
+
+    await expect(
+      handleYoupiWebhook(deps, {
+        rawBody: mismatchBody,
+        signature: signWebhookV1(mismatchBody),
+        deliveryIdHeader: 'deliv_mismatch',
+      }),
+    ).rejects.toThrow('Webhook payment amount or currency mismatch');
+
+    const unknownOrderBody = JSON.stringify({
+      event: 'RECONCILED',
+      paymentId: 'pay_unknown',
+      orderId: 'BRG-ORD-UNKNOWN',
+      amountPaise: 25100,
+      currency: 'INR',
+      settlementState: 'RECONCILED',
+    });
+    const ignored = await handleYoupiWebhook(deps, {
+      rawBody: unknownOrderBody,
+      signature: signWebhookV1(unknownOrderBody),
+      deliveryIdHeader: 'deliv_unknown_order',
+    });
+    expect(ignored.ignored).toBe(true);
+
+    const expiredBody = JSON.stringify({
+      event: 'EXPIRED',
+      paymentId: order.paymentId,
+      orderId: order.orderId,
+      amountPaise: 25100,
+      currency: 'INR',
+      settlementState: 'NOT_APPLICABLE',
+    });
+    const expRes = await handleYoupiWebhook(deps, {
+      rawBody: expiredBody,
+      signature: signWebhookV1(expiredBody),
+      deliveryIdHeader: 'deliv_expired',
+    });
+    expect(expRes.status).toBe('EXPIRED');
+    expect(store.donations[0].payment_status).toBe('EXPIRED');
     expect(store.donations[0].is_verified).toBe(false);
-
-    const rawWebhook = JSON.stringify({ id: 'evt_bad_sig', event: 'payment.captured' });
-    await expect(
-      handleWebhook(deps, {
-        rawBody: rawWebhook,
-        signature: 'wrong_webhook_sig',
-      }),
-    ).rejects.toThrow('Invalid Razorpay webhook signature');
   });
 
-  it('5. recovers pending checkout after browser refresh via sessionStorage and receipt lookup', async () => {
-    window.sessionStorage.setItem(
-      'bhalu_pending_donation_order',
-      JSON.stringify({
-        orderId: 'order_refresh_1',
-        receiptNumber: 'BRG-20261127-ABC123',
-        amountInr: 501,
-        purpose: 'General Village Development',
-        donorName: 'Ramesh',
-        createdAt: '2026-11-27T05:00:00.000Z',
-      }),
-    );
-
-    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+  it('5. renders Donate page with ₹51/₹101/₹251/₹501/₹1001 presets and DonateStatus states', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
       new Response(
         JSON.stringify({
-          verified: true,
+          verified: false,
+          donationId: 'don_1',
           receiptNumber: 'BRG-20261127-ABC123',
-          donorName: 'Ramesh',
+          orderId: 'BRG-ORD-20261127-XYZ',
+          paymentId: 'youpi_pay_1',
+          donorName: 'Sita Devi',
           amountInr: 501,
+          amountPaise: 50100,
           currency: 'INR',
           purpose: 'General Village Development',
-          razorpayOrderId: 'order_refresh_1',
-          razorpayPaymentId: 'pay_refresh_1',
-          paymentStatus: 'captured',
-          paymentMethod: 'upi',
-          verifiedAt: '2026-11-27T05:01:00.000Z',
-          createdAt: '2026-11-27T05:00:00.000Z',
+          paymentStatus: 'OBSERVED',
+          settlementStatus: 'NOT_RECONCILED',
+          paymentMethod: 'UPI',
+          utr: '555666777888',
+          gateway: 'YOUPI_PG',
+          checkoutUrl: 'https://pay.test.local/checkout/youpi_pay_1',
+          paidAt: null,
+          verifiedAt: null,
+          createdAt: '2026-11-27T10:00:00.000Z',
           failureReason: null,
-          nonTaxDeductibleNotice: 'Voluntary village development contribution.',
+          nonTaxDeductibleNotice: 'Voluntary contribution.',
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } },
       ),
     );
 
     render(
-      <MemoryRouter>
-        <Donate />
+      <MemoryRouter initialEntries={['/donate']}>
+        <Routes>
+          <Route path="/donate" element={<Donate />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    expect(screen.getByRole('button', { name: '₹51' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '₹101' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '₹251' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '₹501' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '₹1,001' })).toBeInTheDocument();
+
+    render(
+      <MemoryRouter initialEntries={['/donate/status?orderId=BRG-ORD-20261127-XYZ']}>
+        <Routes>
+          <Route path="/donate/status" element={<DonateStatus />} />
+        </Routes>
       </MemoryRouter>,
     );
 
     await waitFor(() => {
-      expect(screen.getByText(/Thank You, Ramesh!/i)).toBeInTheDocument();
+      expect(screen.getByText(/Payment Observed — Awaiting Final Reconciliation/i)).toBeInTheDocument();
     });
-    expect(screen.getByText('BRG-20261127-ABC123')).toBeInTheDocument();
-    expect(window.sessionStorage.getItem('bhalu_pending_donation_order')).toBeNull();
-    fetchSpy.mockRestore();
+    expect(screen.getByText('555666777888')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Download Official Receipt/i })).not.toBeInTheDocument();
   });
 
-  it('6. enforces database consistency, amount checks, and TEST MODE key guard', async () => {
-    expect(() => assertTestModeKey('rzp_live_blocked', 'false')).toThrow(
-      /TEST MODE is enforced/i,
-    );
-    expect(() => assertTestModeKey(TEST_KEY_ID, 'false')).not.toThrow();
-
-    // Mismatched amount from Razorpay API must be rejected
-    deps.razorpay = createMockRazorpay({ amount: 100 });
-    const order = await handleCreateOrder(deps, {
-      donorName: 'Dinesh',
-      donorPhone: '9876543214',
+  it('6. renders receipt HTML with UTR and without 80G claims, and exports CSV', async () => {
+    const html = buildDonationReceiptHtml({
+      receiptNumber: 'BRG-20261127-TEST01',
+      donorName: 'Vikram Singh',
       amountInr: 501,
+      currency: 'INR',
       purpose: 'Roads & Public Infrastructure',
+      orderId: 'BRG-ORD-1',
+      paymentId: 'youpi_pay_1',
+      utr: '998877665544',
+      paidAt: '2026-11-27T11:00:00.000Z',
+      verifiedAt: '2026-11-27T11:00:00.000Z',
+      createdAt: '2026-11-27T10:55:00.000Z',
+      paymentMethod: 'UPI',
     });
 
-    await expect(
-      handleVerifyPayment(deps, {
-        razorpay_order_id: order.orderId,
-        razorpay_payment_id: 'pay_mismatch_1',
-        razorpay_signature: signPayment(order.orderId, 'pay_mismatch_1'),
-      }),
-    ).rejects.toThrow('Payment details do not match the donation order');
-
-    expect(store.donations[0].is_verified).toBe(false);
-
-    // Public receipt lookup never leaks donor phone or email
-    const publicReceipt = await handleGetReceipt(deps.supabase, { orderId: order.orderId });
-    expect(publicReceipt).not.toBeNull();
-    expect(publicReceipt).not.toHaveProperty('donorPhone');
-    expect(publicReceipt).not.toHaveProperty('donorEmail');
-  });
-
-  it('7. renders AdminDonations dashboard & CSV export cleanly for authorized admin', async () => {
-    render(
-      <MemoryRouter>
-        <AdminDonations />
-      </MemoryRouter>,
-    );
-
-    expect(await screen.findByText('Donation Management')).toBeInTheDocument();
-    expect(screen.getByText('Total Collected')).toBeInTheDocument();
-    expect(screen.getByText('Verified Donors')).toBeInTheDocument();
+    expect(html).toContain('Bhalu Ratangarh Village Development Fund');
+    expect(html).toContain('998877665544');
+    expect(html).toContain('BRG-ORD-1');
+    expect(html).toContain('does not claim 80G');
 
     const csv = buildDonationsCsv([
       {
-        id: '1',
-        receipt_number: 'BRG-20261127-XYZ',
-        donor_name: 'Test Donor',
+        id: 'don_1',
+        receipt_number: 'BRG-20261127-TEST01',
+        donor_name: 'Vikram Singh',
         donor_phone: '+919876543210',
         donor_email: null,
         amount_paise: 50100,
         amount_inr: 501,
         currency: 'INR',
-        purpose: 'General Village Development',
+        purpose: 'Roads & Public Infrastructure',
         notes: null,
-        razorpay_order_id: 'order_1',
-        razorpay_payment_id: 'pay_1',
-        razorpay_signature: null,
-        payment_status: 'captured',
-        payment_method: 'upi',
+        order_id: 'BRG-ORD-1',
+        payment_id: 'youpi_pay_1',
+        payment_method: 'UPI',
+        payment_status: 'PAID',
+        settlement_status: 'RECONCILED',
+        utr: '998877665544',
+        gateway: 'YOUPI_PG',
+        checkout_url: 'https://pay.test.local/checkout/youpi_pay_1',
         failure_reason: null,
         is_verified: true,
-        verified_at: '2026-11-27T05:00:00.000Z',
-        created_at: '2026-11-27T05:00:00.000Z',
-        updated_at: '2026-11-27T05:00:00.000Z',
+        paid_at: '2026-11-27T11:00:00.000Z',
+        verified_at: '2026-11-27T11:00:00.000Z',
+        created_at: '2026-11-27T10:55:00.000Z',
+        updated_at: '2026-11-27T11:00:00.000Z',
       },
     ]);
-    expect(csv).toContain('BRG-20261127-XYZ');
-    expect(csv).toContain('Test Donor');
+    expect(csv).toContain('BRG-20261127-TEST01');
+    expect(csv).toContain('998877665544');
+    expect(csv).toContain('RECONCILED');
+
+    render(
+      <MemoryRouter>
+        <AdminAuthProvider>
+          <AdminDonations />
+        </AdminAuthProvider>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('Donation Management')).toBeInTheDocument();
+    });
+    expect(screen.getByText('Reconciled Total')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Export Verified CSV/i })).toBeInTheDocument();
+  });
+
+  it('7. supports custom amount selection on Donate page', async () => {
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter initialEntries={['/donate']}>
+        <Routes>
+          <Route path="/donate" element={<Donate />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    await user.click(screen.getByRole('button', { name: 'Custom' }));
+    expect(screen.getByPlaceholderText(/Enter custom amount/i)).toBeInTheDocument();
   });
 });

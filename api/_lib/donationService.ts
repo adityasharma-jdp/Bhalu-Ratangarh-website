@@ -2,32 +2,43 @@ import { createHash } from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Database } from '../../src/types/supabase.js';
 import {
+  generateOrderId,
   generateReceiptNumber,
   validateCreateOrderInput,
   ValidationError,
 } from './donationValidation.js';
 import {
-  verifyPaymentSignature,
-  verifyWebhookSignature,
-  type RazorpayClient,
-} from './razorpay.js';
+  mapYoupiStatusToDonationState,
+  resolveSiteOrigin,
+  verifyYoupiWebhookSignature,
+  type DonationPaymentStatus,
+  type DonationSettlementStatus,
+  type YoupiClient,
+} from './youpi.js';
 
 export interface DonationServiceDeps {
   supabase: SupabaseClient<Database>;
-  razorpay: RazorpayClient;
+  youpi: YoupiClient;
 }
 
-export interface DonationReceiptPayload {
+export interface DonationStatusPayload {
   verified: boolean;
+  donationId: string;
   receiptNumber: string;
+  orderId: string;
+  paymentId: string | null;
   donorName: string;
   amountInr: number;
+  amountPaise: number;
   currency: string;
   purpose: string;
-  razorpayOrderId: string;
-  razorpayPaymentId: string | null;
-  paymentStatus: string;
+  paymentStatus: DonationPaymentStatus;
+  settlementStatus: DonationSettlementStatus;
   paymentMethod: string | null;
+  utr: string | null;
+  gateway: string;
+  checkoutUrl: string | null;
+  paidAt: string | null;
   verifiedAt: string | null;
   createdAt: string;
   failureReason: string | null;
@@ -39,18 +50,28 @@ export const NON_TAX_DEDUCTIBLE_NOTICE =
 
 type DonationRow = Database['public']['Tables']['donations']['Row'];
 
-function toReceiptPayload(row: DonationRow): DonationReceiptPayload {
+function toStatusPayload(row: DonationRow): DonationStatusPayload {
+  const isVerified =
+    row.is_verified && row.payment_status === 'PAID' && row.settlement_status === 'RECONCILED';
+
   return {
-    verified: row.is_verified && row.payment_status === 'captured',
+    verified: isVerified,
+    donationId: row.id,
     receiptNumber: row.receipt_number,
+    orderId: row.order_id,
+    paymentId: row.payment_id,
     donorName: row.donor_name,
     amountInr: Number(row.amount_inr),
+    amountPaise: row.amount_paise,
     currency: row.currency,
     purpose: row.purpose,
-    razorpayOrderId: row.razorpay_order_id,
-    razorpayPaymentId: row.razorpay_payment_id,
-    paymentStatus: row.payment_status,
+    paymentStatus: row.payment_status as DonationPaymentStatus,
+    settlementStatus: row.settlement_status as DonationSettlementStatus,
     paymentMethod: row.payment_method,
+    utr: row.utr,
+    gateway: row.gateway,
+    checkoutUrl: row.checkout_url,
+    paidAt: row.paid_at,
     verifiedAt: row.verified_at,
     createdAt: row.created_at,
     failureReason: row.failure_reason,
@@ -61,23 +82,12 @@ function toReceiptPayload(row: DonationRow): DonationReceiptPayload {
 export async function handleCreateOrder(deps: DonationServiceDeps, rawBody: unknown) {
   const input = validateCreateOrderInput(rawBody);
   const receiptNumber = generateReceiptNumber();
+  const orderId = generateOrderId();
+  const amountString = (input.amountPaise / 100).toFixed(2);
+  const returnUrl = `${resolveSiteOrigin()}/donate/status?orderId=${encodeURIComponent(orderId)}`;
 
-  const order = await deps.razorpay.createOrder({
-    amount: input.amountPaise,
-    currency: 'INR',
-    receipt: receiptNumber,
-    notes: {
-      purpose: input.purpose,
-      donor_name: input.donorName,
-      receipt_number: receiptNumber,
-    },
-  });
-
-  if (order.amount !== input.amountPaise || order.currency !== 'INR') {
-    throw new Error('Razorpay order amount mismatch.');
-  }
-
-  const { data, error } = await deps.supabase
+  // Persist pending donation before calling YOUPI PG
+  const { data: createdRow, error: insertError } = await deps.supabase
     .from('donations')
     .insert({
       receipt_number: receiptNumber,
@@ -88,358 +98,313 @@ export async function handleCreateOrder(deps: DonationServiceDeps, rawBody: unkn
       currency: 'INR',
       purpose: input.purpose,
       notes: input.notes,
-      razorpay_order_id: order.id,
-      payment_status: 'created',
+      order_id: orderId,
+      payment_status: 'PENDING',
+      settlement_status: 'NOT_APPLICABLE',
+      gateway: 'YOUPI_PG',
       is_verified: false,
     })
     .select('*')
     .single();
 
-  if (error || !data) {
-    throw new Error(error?.message ?? 'Failed to persist donation order.');
+  if (insertError || !createdRow) {
+    throw new Error(insertError?.message ?? 'Failed to persist pending donation.');
+  }
+
+  let session;
+  try {
+    session = await deps.youpi.createPayment({
+      orderId,
+      amount: amountString,
+      currency: 'INR',
+      method: 'UPI',
+      idempotencyKey: orderId,
+      customer: {
+        name: input.donorName,
+        email: input.donorEmail ?? undefined,
+        phoneNumber: input.donorPhone,
+      },
+      description: `${input.purpose} (${receiptNumber})`,
+      returnUrl,
+      metadata: {
+        donation_id: createdRow.id,
+        receipt_number: receiptNumber,
+        purpose: input.purpose,
+      },
+    });
+  } catch (err) {
+    await deps.supabase
+      .from('donations')
+      .update({
+        payment_status: 'FAILED',
+        failure_reason: err instanceof Error ? err.message : 'Failed to create YOUPI PG session.',
+      })
+      .eq('id', createdRow.id);
+    throw err;
+  }
+
+  const returnedAmountPaise = Number(session.amountPaise);
+  if (
+    session.orderId !== orderId ||
+    session.currency !== 'INR' ||
+    !Number.isFinite(returnedAmountPaise) ||
+    returnedAmountPaise !== input.amountPaise
+  ) {
+    throw new Error('YOUPI PG session amount or order mismatch.');
+  }
+
+  const { data: updatedRow, error: updateError } = await deps.supabase
+    .from('donations')
+    .update({
+      payment_id: session.paymentId,
+      checkout_url: session.checkoutUrl,
+    })
+    .eq('id', createdRow.id)
+    .select('*')
+    .single();
+
+  if (updateError || !updatedRow) {
+    throw new Error(updateError?.message ?? 'Failed to save YOUPI PG session reference.');
   }
 
   return {
-    orderId: order.id,
+    donationId: updatedRow.id,
+    orderId: updatedRow.order_id,
+    paymentId: session.paymentId,
+    checkoutUrl: session.checkoutUrl,
     amountPaise: input.amountPaise,
     amountInr: input.amountInr,
     currency: 'INR' as const,
-    keyId: deps.razorpay.keyId,
     receiptNumber,
     purpose: input.purpose,
     donorName: input.donorName,
-    donorEmail: input.donorEmail,
-    donorPhone: input.donorPhone,
   };
 }
 
-export async function handleVerifyPayment(deps: DonationServiceDeps, rawBody: unknown) {
-  if (!rawBody || typeof rawBody !== 'object') {
-    throw new ValidationError('Invalid payment verification payload.');
-  }
-
-  const body = rawBody as Record<string, unknown>;
-  const orderId = typeof body.razorpay_order_id === 'string' ? body.razorpay_order_id.trim() : '';
-  const paymentId = typeof body.razorpay_payment_id === 'string' ? body.razorpay_payment_id.trim() : '';
-  const signature = typeof body.razorpay_signature === 'string' ? body.razorpay_signature.trim() : '';
-
-  if (!orderId || !paymentId || !signature) {
-    throw new ValidationError('Missing Razorpay order ID, payment ID, or signature.');
-  }
-
-  const { data: existing, error: fetchError } = await deps.supabase
-    .from('donations')
-    .select('*')
-    .eq('razorpay_order_id', orderId)
-    .maybeSingle();
-
-  if (fetchError) {
-    throw new Error(fetchError.message);
-  }
-  if (!existing) {
-    const err = new Error('Donation order not found.');
-    (err as Error & { statusCode?: number }).statusCode = 404;
-    throw err;
-  }
-
-  // Idempotent return if already verified with the same payment ID
-  if (
-    existing.is_verified &&
-    existing.payment_status === 'captured' &&
-    existing.razorpay_payment_id === paymentId
-  ) {
-    return toReceiptPayload(existing);
-  }
-
-  const signatureValid = verifyPaymentSignature({
-    orderId,
-    paymentId,
-    signature,
-    secret: deps.razorpay.keySecret,
-  });
-
-  if (!signatureValid) {
-    const err = new ValidationError('Invalid Razorpay payment signature.');
-    throw err;
-  }
-
-  const payment = await deps.razorpay.fetchPayment(paymentId);
-
-  if (
-    payment.order_id !== orderId ||
-    payment.currency !== 'INR' ||
-    payment.amount !== existing.amount_paise
-  ) {
-    throw new ValidationError('Payment details do not match the donation order.');
-  }
-
-  if (payment.status === 'captured') {
-    const nowIso = new Date().toISOString();
-    const { data: updated, error: updateError } = await deps.supabase
-      .from('donations')
-      .update({
-        razorpay_payment_id: paymentId,
-        razorpay_signature: signature,
-        payment_status: 'captured',
-        payment_method: payment.method ?? existing.payment_method,
-        failure_reason: null,
-        is_verified: true,
-        verified_at: existing.verified_at ?? nowIso,
-      })
-      .eq('id', existing.id)
-      .select('*')
-      .single();
-
-    if (updateError || !updated) {
-      throw new Error(updateError?.message ?? 'Failed to update verified donation.');
-    }
-
-    return toReceiptPayload(updated);
-  }
-
-  if (payment.status === 'authorized' || payment.status === 'created') {
-    const { data: pendingRow, error: pendingError } = await deps.supabase
-      .from('donations')
-      .update({
-        razorpay_payment_id: paymentId,
-        razorpay_signature: signature,
-        payment_status: 'pending',
-        payment_method: payment.method ?? existing.payment_method,
-        is_verified: false,
-      })
-      .eq('id', existing.id)
-      .select('*')
-      .single();
-
-    if (pendingError || !pendingRow) {
-      throw new Error(pendingError?.message ?? 'Failed to record pending payment.');
-    }
-
-    return toReceiptPayload(pendingRow);
-  }
-
-  const failureReason =
-    payment.error_description ?? payment.error_reason ?? `Payment status is ${payment.status}.`;
-  const { data: failedRow, error: failedError } = await deps.supabase
-    .from('donations')
-    .update({
-      razorpay_payment_id: paymentId,
-      payment_status: 'failed',
-      payment_method: payment.method ?? existing.payment_method,
-      failure_reason: failureReason,
-      is_verified: false,
-    })
-    .eq('id', existing.id)
-    .eq('is_verified', false)
-    .select('*')
-    .maybeSingle();
-
-  if (failedError) {
-    throw new Error(failedError.message);
-  }
-
-  return toReceiptPayload(failedRow ?? existing);
-}
-
-interface RazorpayWebhookBody {
-  id?: string;
+interface YoupiWebhookBody {
   event?: string;
-  payload?: {
-    payment?: {
-      entity?: {
-        id?: string;
-        order_id?: string;
-        amount?: number;
-        currency?: string;
-        status?: string;
-        method?: string;
-        error_description?: string;
-        error_reason?: string;
-      };
-    };
-    order?: {
-      entity?: {
-        id?: string;
-        amount?: number;
-        currency?: string;
-        status?: string;
-      };
-    };
-  };
+  deliveryId?: string;
+  timestamp?: number;
+  paymentId?: string;
+  orderId?: string;
+  amount?: string;
+  amountPaise?: number | string;
+  currency?: string;
+  method?: string;
+  utr?: string;
+  completedAt?: string;
+  settlementState?: string;
+  reason?: string;
+  error?: string;
 }
 
-export async function handleWebhook(
+export async function handleYoupiWebhook(
   deps: DonationServiceDeps,
-  params: { rawBody: string; signature: string; eventIdHeader?: string | null },
+  params: {
+    rawBody: string;
+    signature: string;
+    signatureV2?: string | null;
+    timestamp?: string | null;
+    deliveryIdHeader?: string | null;
+    eventHeader?: string | null;
+  },
 ) {
-  if (!deps.razorpay.webhookSecret) {
-    throw new Error('RAZORPAY_WEBHOOK_SECRET is not configured.');
+  if (!deps.youpi.webhookSecret) {
+    throw new Error('YOUPI_WEBHOOK_SECRET is not configured.');
   }
 
-  const valid = verifyWebhookSignature({
+  const valid = verifyYoupiWebhookSignature({
     rawBody: params.rawBody,
     signature: params.signature,
-    secret: deps.razorpay.webhookSecret,
+    signatureV2: params.signatureV2,
+    timestamp: params.timestamp,
+    secret: deps.youpi.webhookSecret,
   });
 
   if (!valid) {
-    const err = new Error('Invalid Razorpay webhook signature.');
+    const err = new Error('Invalid YOUPI PG webhook signature.');
     (err as Error & { statusCode?: number }).statusCode = 401;
     throw err;
   }
 
-  let parsed: RazorpayWebhookBody;
+  let parsed: YoupiWebhookBody;
   try {
-    parsed = JSON.parse(params.rawBody) as RazorpayWebhookBody;
+    parsed = JSON.parse(params.rawBody) as YoupiWebhookBody;
   } catch {
     throw new ValidationError('Invalid JSON webhook payload.');
   }
 
-  const eventType = parsed.event ?? 'unknown';
-  const paymentEntity = parsed.payload?.payment?.entity;
-  const orderEntity = parsed.payload?.order?.entity;
-  const orderId = paymentEntity?.order_id ?? orderEntity?.id ?? null;
-  const paymentId = paymentEntity?.id ?? null;
+  const eventType = (parsed.event ?? params.eventHeader ?? 'unknown').trim().toUpperCase();
+  const orderId = typeof parsed.orderId === 'string' ? parsed.orderId.trim() : null;
+  const paymentId = typeof parsed.paymentId === 'string' ? parsed.paymentId.trim() : null;
+  const utr = typeof parsed.utr === 'string' && parsed.utr.trim() ? parsed.utr.trim() : null;
 
   const fallbackHash = createHash('sha256').update(params.rawBody).digest('hex').slice(0, 24);
-  const eventId =
-    params.eventIdHeader?.trim() ||
-    parsed.id?.trim() ||
+  const deliveryId =
+    params.deliveryIdHeader?.trim() ||
+    parsed.deliveryId?.trim() ||
     `${eventType}:${paymentId ?? orderId ?? fallbackHash}`;
 
-  // Check / insert webhook_events for idempotency
-  const { data: existingEvent } = await deps.supabase
-    .from('webhook_events')
+  // Check / insert webhook_deliveries for idempotency
+  const { data: existingDelivery } = await deps.supabase
+    .from('webhook_deliveries')
     .select('id, processing_status')
-    .eq('event_id', eventId)
+    .eq('delivery_id', deliveryId)
     .maybeSingle();
 
-  if (existingEvent) {
-    return { received: true, duplicate: true, eventId, eventType };
+  if (existingDelivery) {
+    return { received: true, duplicate: true, deliveryId, eventType };
   }
 
-  const { error: insertEventError } = await deps.supabase.from('webhook_events').insert({
-    event_id: eventId,
+  const { error: insertDeliveryError } = await deps.supabase.from('webhook_deliveries').insert({
+    delivery_id: deliveryId,
+    order_id: orderId,
     event_type: eventType,
-    razorpay_order_id: orderId,
-    razorpay_payment_id: paymentId,
     signature_valid: true,
     processing_status: 'received',
-    payload: parsed as unknown as Database['public']['Tables']['webhook_events']['Insert']['payload'],
+    payload: parsed as unknown as Database['public']['Tables']['webhook_deliveries']['Insert']['payload'],
   });
 
-  if (insertEventError) {
-    // Handle concurrent duplicate delivery (unique_violation 23505)
-    if (insertEventError.code === '23505') {
-      return { received: true, duplicate: true, eventId, eventType };
+  if (insertDeliveryError) {
+    if (insertDeliveryError.code === '23505') {
+      return { received: true, duplicate: true, deliveryId, eventType };
     }
-    throw new Error(insertEventError.message);
+    throw new Error(insertDeliveryError.message);
   }
 
-  const markEventStatus = async (
+  const markDeliveryStatus = async (
     processingStatus: 'processed' | 'ignored' | 'failed',
     errorMessage: string | null = null,
   ) => {
     await deps.supabase
-      .from('webhook_events')
+      .from('webhook_deliveries')
       .update({
         processing_status: processingStatus,
         error_message: errorMessage,
         processed_at: new Date().toISOString(),
       })
-      .eq('event_id', eventId);
+      .eq('delivery_id', deliveryId);
   };
 
-  if (!orderId) {
-    await markEventStatus('ignored', 'No order_id found in webhook payload.');
-    return { received: true, duplicate: false, ignored: true, eventId, eventType };
+  if (!orderId || !paymentId) {
+    await markDeliveryStatus('ignored', 'Missing orderId or paymentId in webhook payload.');
+    return { received: true, duplicate: false, ignored: true, deliveryId, eventType };
   }
 
   const { data: donation, error: donationError } = await deps.supabase
     .from('donations')
     .select('*')
-    .eq('razorpay_order_id', orderId)
+    .eq('order_id', orderId)
     .maybeSingle();
 
   if (donationError) {
-    await markEventStatus('failed', donationError.message);
+    await markDeliveryStatus('failed', donationError.message);
     throw new Error(donationError.message);
   }
 
   if (!donation) {
-    await markEventStatus('ignored', `No matching donation found for order ${orderId}.`);
-    return { received: true, duplicate: false, ignored: true, eventId, eventType };
+    await markDeliveryStatus('ignored', `No matching donation found for order ${orderId}.`);
+    return { received: true, duplicate: false, ignored: true, deliveryId, eventType };
   }
 
-  if (eventType === 'payment.captured' || eventType === 'order.paid') {
-    const capturedAmount = paymentEntity?.amount ?? orderEntity?.amount;
-    const capturedCurrency = paymentEntity?.currency ?? orderEntity?.currency ?? 'INR';
-
-    if (
-      typeof capturedAmount === 'number' &&
-      (capturedAmount !== donation.amount_paise || capturedCurrency !== 'INR')
-    ) {
-      await markEventStatus('failed', 'Captured amount or currency mismatch.');
-      throw new ValidationError('Webhook payment amount or currency mismatch.');
-    }
-
-    const { error: updateError } = await deps.supabase
-      .from('donations')
-      .update({
-        razorpay_payment_id: paymentId ?? donation.razorpay_payment_id,
-        payment_status: 'captured',
-        payment_method: paymentEntity?.method ?? donation.payment_method,
-        failure_reason: null,
-        is_verified: true,
-        verified_at: donation.verified_at ?? new Date().toISOString(),
-      })
-      .eq('id', donation.id);
-
-    if (updateError) {
-      await markEventStatus('failed', updateError.message);
-      throw new Error(updateError.message);
-    }
-
-    await markEventStatus('processed');
-    return { received: true, duplicate: false, eventId, eventType, status: 'captured' };
+  // Verify amountPaise and currency strictly
+  const payloadAmountPaise = Number(parsed.amountPaise);
+  const payloadCurrency = (parsed.currency ?? 'INR').toUpperCase();
+  if (
+    !Number.isFinite(payloadAmountPaise) ||
+    payloadAmountPaise !== donation.amount_paise ||
+    payloadCurrency !== donation.currency
+  ) {
+    await markDeliveryStatus('failed', 'Webhook amountPaise or currency mismatch.');
+    throw new ValidationError('Webhook payment amount or currency mismatch.');
   }
 
-  if (eventType === 'payment.failed') {
-    if (!donation.is_verified) {
-      const reason =
-        paymentEntity?.error_description ??
-        paymentEntity?.error_reason ??
-        'Payment failed at Razorpay.';
-      const { error: updateError } = await deps.supabase
-        .from('donations')
-        .update({
-          razorpay_payment_id: paymentId ?? donation.razorpay_payment_id,
-          payment_status: 'failed',
-          payment_method: paymentEntity?.method ?? donation.payment_method,
-          failure_reason: reason,
-          is_verified: false,
-        })
-        .eq('id', donation.id)
-        .eq('is_verified', false);
-
-      if (updateError) {
-        await markEventStatus('failed', updateError.message);
-        throw new Error(updateError.message);
-      }
-    }
-
-    await markEventStatus('processed');
-    return { received: true, duplicate: false, eventId, eventType, status: 'failed' };
+  // Verify payment_id matches if already recorded
+  if (donation.payment_id && donation.payment_id !== paymentId) {
+    await markDeliveryStatus('failed', 'Webhook paymentId does not match recorded session.');
+    throw new ValidationError('Webhook paymentId mismatch.');
   }
 
-  await markEventStatus('ignored');
-  return { received: true, duplicate: false, ignored: true, eventId, eventType };
+  const mapped = mapYoupiStatusToDonationState(eventType, parsed.settlementState);
+
+  // Record transaction history (idempotent on gateway_event_id)
+  const { error: txError } = await deps.supabase.from('payment_transactions').insert({
+    donation_id: donation.id,
+    gateway_payment_id: paymentId,
+    gateway_order_id: orderId,
+    gateway_event_id: deliveryId,
+    event_type: eventType,
+    amount_paise: payloadAmountPaise,
+    currency: payloadCurrency,
+    payment_status: mapped.paymentStatus,
+    settlement_status: mapped.settlementStatus,
+    utr,
+  });
+
+  if (txError && txError.code !== '23505') {
+    await markDeliveryStatus('failed', txError.message);
+    throw new Error(txError.message);
+  }
+
+  // Never downgrade an already reconciled PAID donation
+  if (donation.is_verified && donation.payment_status === 'PAID') {
+    await markDeliveryStatus('processed');
+    return {
+      received: true,
+      duplicate: false,
+      deliveryId,
+      eventType,
+      status: donation.payment_status,
+    };
+  }
+
+  const nowIso = new Date().toISOString();
+  const updatePayload: Database['public']['Tables']['donations']['Update'] = {
+    payment_id: paymentId,
+    payment_method: parsed.method ?? donation.payment_method ?? 'UPI',
+    utr: utr ?? donation.utr,
+    payment_status: mapped.paymentStatus,
+    settlement_status: mapped.settlementStatus,
+    is_verified: mapped.isVerified,
+  };
+
+  if (mapped.paymentStatus === 'PAID') {
+    const paidAt = parsed.completedAt ?? nowIso;
+    updatePayload.paid_at = donation.paid_at ?? paidAt;
+    updatePayload.verified_at = donation.verified_at ?? nowIso;
+    updatePayload.failure_reason = null;
+  } else if (mapped.paymentStatus === 'FAILED') {
+    updatePayload.failure_reason =
+      parsed.reason ?? parsed.error ?? 'Payment failed at UPI gateway.';
+  } else if (mapped.paymentStatus === 'EXPIRED') {
+    updatePayload.failure_reason = 'Payment session expired before completion.';
+  }
+
+  const { error: updateError } = await deps.supabase
+    .from('donations')
+    .update(updatePayload)
+    .eq('id', donation.id)
+    .eq('is_verified', false);
+
+  if (updateError) {
+    await markDeliveryStatus('failed', updateError.message);
+    throw new Error(updateError.message);
+  }
+
+  await markDeliveryStatus('processed');
+  return {
+    received: true,
+    duplicate: false,
+    deliveryId,
+    eventType,
+    status: mapped.paymentStatus,
+  };
 }
 
-export async function handleGetReceipt(
-  supabase: SupabaseClient<Database>,
+export async function handleGetDonationStatus(
+  deps: { supabase: SupabaseClient<Database>; youpi?: YoupiClient },
   params: { orderId?: string | null; receiptNumber?: string | null },
-): Promise<DonationReceiptPayload | null> {
+): Promise<DonationStatusPayload | null> {
   const orderId = params.orderId?.trim() ?? '';
   const receiptNumber = params.receiptNumber?.trim() ?? '';
 
@@ -447,18 +412,75 @@ export async function handleGetReceipt(
     throw new ValidationError('orderId or receiptNumber query parameter is required.');
   }
 
-  let query = supabase.from('donations').select('*');
+  let query = deps.supabase.from('donations').select('*');
   if (orderId) {
-    query = query.eq('razorpay_order_id', orderId);
+    query = query.eq('order_id', orderId);
   }
   if (receiptNumber) {
     query = query.eq('receipt_number', receiptNumber);
   }
 
-  const { data, error } = await query.maybeSingle();
+  const { data: row, error } = await query.maybeSingle();
   if (error) {
     throw new Error(error.message);
   }
+  if (!row) {
+    return null;
+  }
 
-  return data ? toReceiptPayload(data) : null;
+  // If still non-terminal and we have a YouPI payment_id + client, optionally sync status from YOUPI PG
+  if (
+    deps.youpi &&
+    row.payment_id &&
+    !row.is_verified &&
+    (row.payment_status === 'PENDING' || row.payment_status === 'OBSERVED')
+  ) {
+    try {
+      const live = await deps.youpi.fetchPayment(row.payment_id);
+      const liveAmountPaise = Number(live.amountPaise);
+      if (
+        live.orderId === row.order_id &&
+        live.currency === row.currency &&
+        Number.isFinite(liveAmountPaise) &&
+        liveAmountPaise === row.amount_paise
+      ) {
+        const mapped = mapYoupiStatusToDonationState(live.status, live.settlementState);
+        if (
+          mapped.paymentStatus !== row.payment_status ||
+          mapped.settlementStatus !== row.settlement_status
+        ) {
+          const nowIso = new Date().toISOString();
+          const { data: synced } = await deps.supabase
+            .from('donations')
+            .update({
+              payment_status: mapped.paymentStatus,
+              settlement_status: mapped.settlementStatus,
+              is_verified: mapped.isVerified,
+              payment_method: live.method ?? row.payment_method,
+              utr: live.utr ?? row.utr,
+              paid_at: mapped.isVerified ? (live.completedAt ?? nowIso) : row.paid_at,
+              verified_at: mapped.isVerified ? (row.verified_at ?? nowIso) : row.verified_at,
+              failure_reason:
+                mapped.paymentStatus === 'EXPIRED'
+                  ? 'Payment session expired before completion.'
+                  : mapped.paymentStatus === 'FAILED'
+                    ? 'Payment failed at UPI gateway.'
+                    : row.failure_reason,
+            })
+            .eq('id', row.id)
+            .eq('is_verified', false)
+            .select('*')
+            .maybeSingle();
+
+          if (synced) {
+            return toStatusPayload(synced);
+          }
+        }
+      }
+    } catch {
+      // Fall back to database state if gateway polling is temporarily unavailable
+    }
+  }
+
+  return toStatusPayload(row);
 }

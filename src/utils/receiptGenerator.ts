@@ -1,11 +1,14 @@
 export interface PrintableDonationReceipt {
   receiptNumber: string;
+  donationId?: string;
   donorName: string;
   amountInr: number;
   currency: string;
   purpose: string;
-  razorpayOrderId: string;
-  razorpayPaymentId: string | null;
+  orderId: string;
+  paymentId: string | null;
+  utr?: string | null;
+  paidAt?: string | null;
   verifiedAt: string | null;
   createdAt: string;
   paymentMethod?: string | null;
@@ -44,8 +47,9 @@ export function formatReceiptDate(isoString: string | null | undefined): string 
 
 export function buildDonationReceiptHtml(receipt: PrintableDonationReceipt): string {
   const notice = receipt.nonTaxDeductibleNotice || DEFAULT_NON_80G_NOTICE;
-  const paymentDate = formatReceiptDate(receipt.verifiedAt ?? receipt.createdAt);
-  const transactionId = receipt.razorpayPaymentId ?? receipt.razorpayOrderId;
+  const paymentDate = formatReceiptDate(receipt.paidAt ?? receipt.verifiedAt ?? receipt.createdAt);
+  const paymentReference = receipt.paymentId ?? receipt.orderId;
+  const utrDisplay = receipt.utr?.trim() ? receipt.utr.trim() : 'Available in bank reconciliation';
 
   return `<!doctype html>
 <html lang="en">
@@ -60,6 +64,7 @@ export function buildDonationReceiptHtml(receipt: PrintableDonationReceipt): str
     .kicker { font-size: 12px; letter-spacing: 0.16em; text-transform: uppercase; color: #8c5f18; font-weight: bold; }
     h1 { margin: 8px 0 4px; font-size: 26px; color: #6e1d1d; }
     .subtitle { margin: 0; color: #6e4e3a; font-size: 14px; }
+    .badge { display: inline-block; margin-top: 10px; padding: 4px 12px; border-radius: 999px; background: #dcfce7; color: #166534; font-family: system-ui, -apple-system, sans-serif; font-size: 12px; font-weight: 700; }
     .amount-box { background: #f8eedc; border: 1px solid #dec187; border-radius: 12px; padding: 16px; text-align: center; margin-bottom: 24px; }
     .amount-label { font-size: 12px; text-transform: uppercase; letter-spacing: 0.12em; color: #7b4e14; }
     .amount-value { font-size: 30px; font-weight: bold; color: #6e1d1d; margin-top: 4px; }
@@ -78,6 +83,7 @@ export function buildDonationReceiptHtml(receipt: PrintableDonationReceipt): str
       <div class="kicker">Bhalu Ratangarh Village Development Fund</div>
       <h1>Official Contribution Receipt</h1>
       <p class="subtitle">Bhalu Ratangarh, Jodhpur District, Rajasthan</p>
+      <div class="badge">Verified &amp; Reconciled Payment</div>
     </div>
     <div class="amount-box">
       <div class="amount-label">Verified Contribution Received</div>
@@ -88,9 +94,11 @@ export function buildDonationReceiptHtml(receipt: PrintableDonationReceipt): str
       <tr><td class="label">Donor Name</td><td class="value">${escapeHtml(receipt.donorName)}</td></tr>
       <tr><td class="label">Donation Purpose</td><td class="value">${escapeHtml(receipt.purpose)}</td></tr>
       <tr><td class="label">Payment Date</td><td class="value">${escapeHtml(paymentDate)}</td></tr>
-      <tr><td class="label">Transaction ID</td><td class="value">${escapeHtml(transactionId)}</td></tr>
-      <tr><td class="label">Razorpay Order ID</td><td class="value">${escapeHtml(receipt.razorpayOrderId)}</td></tr>
-      <tr><td class="label">Payment Method</td><td class="value">${escapeHtml(receipt.paymentMethod ?? 'Razorpay Checkout')}</td></tr>
+      <tr><td class="label">Order ID</td><td class="value">${escapeHtml(receipt.orderId)}</td></tr>
+      <tr><td class="label">Payment Reference</td><td class="value">${escapeHtml(paymentReference)}</td></tr>
+      <tr><td class="label">Bank UTR</td><td class="value">${escapeHtml(utrDisplay)}</td></tr>
+      <tr><td class="label">Payment Method</td><td class="value">${escapeHtml(receipt.paymentMethod ?? 'UPI (YOUPI PG)')}</td></tr>
+      <tr><td class="label">Verification Status</td><td class="value">Verified &amp; Reconciled</td></tr>
     </table>
     <div class="notice">
       <strong>Important Notice:</strong> ${escapeHtml(notice)}

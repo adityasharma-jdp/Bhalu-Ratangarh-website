@@ -4,16 +4,18 @@ import {
   CheckCircle2,
   Clock,
   Download,
+  Eye,
   FileSpreadsheet,
   IndianRupee,
   RefreshCw,
   Search,
-  Users,
+  X,
   XCircle,
 } from 'lucide-react';
 import { AdminLayout } from '../../components/admin/AdminLayout';
 import {
   buildDonationsCsv,
+  DONATION_PURPOSE_OPTIONS,
   listAdminDonations,
   type DonationRow,
 } from '../../services/donationService';
@@ -24,18 +26,38 @@ import {
   formatReceiptDate,
 } from '../../utils/receiptGenerator';
 
-type StatusFilter = 'all' | 'captured' | 'pending' | 'created' | 'failed';
+type StatusFilter = 'all' | 'PAID' | 'OBSERVED' | 'PENDING' | 'FAILED' | 'EXPIRED';
 
-function StatusBadge({ status, verified }: { status: string; verified: boolean }) {
-  if (verified && status === 'captured') {
+function isReconciledPaid(row: DonationRow): boolean {
+  return (
+    row.is_verified &&
+    row.payment_status === 'PAID' &&
+    row.settlement_status === 'RECONCILED'
+  );
+}
+
+function StatusBadge({ status, verified, settlementStatus }: {
+  status: string;
+  verified: boolean;
+  settlementStatus: string;
+}) {
+  if (verified && status === 'PAID' && settlementStatus === 'RECONCILED') {
     return (
       <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-semibold text-emerald-800">
         <CheckCircle2 className="h-3 w-3" />
-        Verified
+        Paid (Reconciled)
       </span>
     );
   }
-  if (status === 'failed') {
+  if (status === 'OBSERVED') {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-full bg-sky-100 px-2.5 py-0.5 text-xs font-semibold text-sky-800">
+        <Eye className="h-3 w-3" />
+        Observed
+      </span>
+    );
+  }
+  if (status === 'FAILED') {
     return (
       <span className="inline-flex items-center gap-1 rounded-full bg-red-100 px-2.5 py-0.5 text-xs font-semibold text-red-800">
         <XCircle className="h-3 w-3" />
@@ -43,10 +65,18 @@ function StatusBadge({ status, verified }: { status: string; verified: boolean }
       </span>
     );
   }
+  if (status === 'EXPIRED') {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-full bg-stone-200 px-2.5 py-0.5 text-xs font-semibold text-stone-700">
+        <Clock className="h-3 w-3" />
+        Expired
+      </span>
+    );
+  }
   return (
     <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-semibold text-amber-800">
       <Clock className="h-3 w-3" />
-      {status === 'created' ? 'Initiated' : 'Pending'}
+      Pending
     </span>
   );
 }
@@ -58,8 +88,10 @@ export default function AdminDonations() {
 
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
+  const [purposeFilter, setPurposeFilter] = useState<string>('all');
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
+  const [selectedDonation, setSelectedDonation] = useState<DonationRow | null>(null);
 
   const loadDonations = useCallback(async () => {
     setLoading(true);
@@ -79,20 +111,24 @@ export default function AdminDonations() {
   }, [loadDonations]);
 
   const metrics = useMemo(() => {
-    const capturedRows = donations.filter((d) => d.is_verified && d.payment_status === 'captured');
-    const pendingRows = donations.filter(
-      (d) => d.payment_status === 'pending' || d.payment_status === 'created',
+    const reconciledRows = donations.filter(isReconciledPaid);
+    const pendingRows = donations.filter((d) => d.payment_status === 'PENDING');
+    const observedRows = donations.filter((d) => d.payment_status === 'OBSERVED');
+    const failedRows = donations.filter(
+      (d) => d.payment_status === 'FAILED' || d.payment_status === 'EXPIRED',
     );
-    const failedRows = donations.filter((d) => d.payment_status === 'failed');
 
-    const totalCollected = capturedRows.reduce((sum, row) => sum + Number(row.amount_inr), 0);
-    const uniqueVerifiedDonors = new Set(capturedRows.map((row) => row.donor_phone)).size;
+    const totalReconciledAmount = reconciledRows.reduce(
+      (sum, row) => sum + Number(row.amount_inr),
+      0,
+    );
 
     return {
-      totalCollected,
-      verifiedDonors: uniqueVerifiedDonors,
-      successfulCount: capturedRows.length,
+      totalDonations: donations.length,
+      totalReconciledAmount,
+      reconciledCount: reconciledRows.length,
       pendingCount: pendingRows.length,
+      observedCount: observedRows.length,
       failedCount: failedRows.length,
     };
   }, [donations]);
@@ -104,6 +140,9 @@ export default function AdminDonations() {
 
     return donations.filter((row) => {
       if (statusFilter !== 'all' && row.payment_status !== statusFilter) {
+        return false;
+      }
+      if (purposeFilter !== 'all' && row.purpose !== purposeFilter) {
         return false;
       }
 
@@ -119,23 +158,29 @@ export default function AdminDonations() {
         row.donor_email ?? '',
         row.purpose,
         row.receipt_number,
-        row.razorpay_order_id,
-        row.razorpay_payment_id ?? '',
+        row.order_id,
+        row.payment_id ?? '',
+        row.utr ?? '',
       ]
         .join(' ')
         .toLowerCase();
 
       return haystack.includes(query);
     });
-  }, [donations, fromDate, searchQuery, statusFilter, toDate]);
+  }, [donations, fromDate, purposeFilter, searchQuery, statusFilter, toDate]);
 
-  function handleExportCsv() {
-    const csv = buildDonationsCsv(filteredDonations);
+  const verifiedFilteredDonations = useMemo(
+    () => filteredDonations.filter(isReconciledPaid),
+    [filteredDonations],
+  );
+
+  function triggerCsvDownload(rows: DonationRow[], filenamePrefix: string) {
+    const csv = buildDonationsCsv(rows);
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `bhalu-ratangarh-donations-${new Date().toISOString().slice(0, 10)}.csv`;
+    link.download = `${filenamePrefix}-${new Date().toISOString().slice(0, 10)}.csv`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -145,7 +190,7 @@ export default function AdminDonations() {
   return (
     <AdminLayout
       title="Donation Management"
-      subtitle="Verify village development contributions, export records, and download receipts"
+      subtitle="Monitor YOUPI PG UPI contributions, reconciliation status, UTRs, and verified receipts"
       actions={
         <div className="flex flex-wrap items-center gap-2">
           <button
@@ -159,12 +204,14 @@ export default function AdminDonations() {
           </button>
           <button
             type="button"
-            onClick={handleExportCsv}
-            disabled={filteredDonations.length === 0}
+            onClick={() =>
+              triggerCsvDownload(verifiedFilteredDonations, 'bhalu-ratangarh-verified-donations')
+            }
+            disabled={verifiedFilteredDonations.length === 0}
             className="inline-flex items-center gap-1.5 rounded-xl bg-[#702B32] px-4 py-2 text-xs font-semibold text-[#FFF7E8] shadow-sm transition hover:bg-[#5A1F26] disabled:opacity-50"
           >
             <FileSpreadsheet className="h-3.5 w-3.5 text-[#D9A441]" />
-            Export CSV ({filteredDonations.length})
+            Export Verified CSV ({verifiedFilteredDonations.length})
           </button>
         </div>
       }
@@ -173,37 +220,40 @@ export default function AdminDonations() {
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
         <div className="rounded-2xl border border-[#EAD8B5] bg-white p-4 shadow-sm">
           <div className="flex items-center justify-between text-xs font-semibold text-[#6E4E3A]">
-            <span>Total Collected</span>
+            <span>Reconciled Total</span>
             <IndianRupee className="h-4 w-4 text-[#702B32]" />
           </div>
           <p className="font-display mt-2 text-2xl font-extrabold text-[#702B32]">
-            {formatInr(metrics.totalCollected)}
+            {formatInr(metrics.totalReconciledAmount)}
+          </p>
+          <p className="mt-1 text-[11px] text-[#7A604B]">
+            {metrics.reconciledCount} verified of {metrics.totalDonations} total
           </p>
         </div>
 
         <div className="rounded-2xl border border-[#EAD8B5] bg-white p-4 shadow-sm">
           <div className="flex items-center justify-between text-xs font-semibold text-[#6E4E3A]">
-            <span>Verified Donors</span>
-            <Users className="h-4 w-4 text-[#B85C38]" />
-          </div>
-          <p className="font-display mt-2 text-2xl font-extrabold text-[#30251F]">
-            {metrics.verifiedDonors}
-          </p>
-        </div>
-
-        <div className="rounded-2xl border border-[#EAD8B5] bg-white p-4 shadow-sm">
-          <div className="flex items-center justify-between text-xs font-semibold text-[#6E4E3A]">
-            <span>Successful Txns</span>
+            <span>Total Donations</span>
             <CheckCircle2 className="h-4 w-4 text-emerald-600" />
           </div>
-          <p className="font-display mt-2 text-2xl font-extrabold text-emerald-700">
-            {metrics.successfulCount}
+          <p className="font-display mt-2 text-2xl font-extrabold text-[#30251F]">
+            {metrics.totalDonations}
           </p>
         </div>
 
         <div className="rounded-2xl border border-[#EAD8B5] bg-white p-4 shadow-sm">
           <div className="flex items-center justify-between text-xs font-semibold text-[#6E4E3A]">
-            <span>Pending Txns</span>
+            <span>Observed</span>
+            <Eye className="h-4 w-4 text-sky-600" />
+          </div>
+          <p className="font-display mt-2 text-2xl font-extrabold text-sky-700">
+            {metrics.observedCount}
+          </p>
+        </div>
+
+        <div className="rounded-2xl border border-[#EAD8B5] bg-white p-4 shadow-sm">
+          <div className="flex items-center justify-between text-xs font-semibold text-[#6E4E3A]">
+            <span>Pending</span>
             <Clock className="h-4 w-4 text-amber-600" />
           </div>
           <p className="font-display mt-2 text-2xl font-extrabold text-amber-700">
@@ -213,7 +263,7 @@ export default function AdminDonations() {
 
         <div className="rounded-2xl border border-[#EAD8B5] bg-white p-4 shadow-sm">
           <div className="flex items-center justify-between text-xs font-semibold text-[#6E4E3A]">
-            <span>Failed Txns</span>
+            <span>Failed / Expired</span>
             <XCircle className="h-4 w-4 text-red-600" />
           </div>
           <p className="font-display mt-2 text-2xl font-extrabold text-red-700">
@@ -225,19 +275,19 @@ export default function AdminDonations() {
       {/* Filters */}
       <div className="mt-6 rounded-2xl border border-[#EAD8B5] bg-white p-4 shadow-sm">
         <div className="grid gap-3 md:grid-cols-12">
-          <div className="relative md:col-span-5">
+          <div className="relative md:col-span-4">
             <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-[#8C5F18]" />
             <input
               type="search"
               aria-label="Search donations"
-              placeholder="Search donor, phone, payment ID, receipt #, purpose..."
+              placeholder="Search donor name, order ID, UTR, receipt #..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               className="w-full rounded-xl border border-[#DFC99E] bg-[#FFFDF8] py-2 pr-3 pl-9 text-sm text-[#30251F] focus:border-[#702B32] focus:outline-none"
             />
           </div>
 
-          <div className="md:col-span-3">
+          <div className="md:col-span-2">
             <select
               aria-label="Filter by payment status"
               value={statusFilter}
@@ -245,10 +295,27 @@ export default function AdminDonations() {
               className="w-full rounded-xl border border-[#DFC99E] bg-[#FFFDF8] px-3 py-2 text-sm text-[#30251F] focus:border-[#702B32] focus:outline-none"
             >
               <option value="all">All Statuses</option>
-              <option value="captured">Verified / Captured</option>
-              <option value="pending">Pending</option>
-              <option value="created">Initiated</option>
-              <option value="failed">Failed</option>
+              <option value="PAID">Paid (Reconciled)</option>
+              <option value="OBSERVED">Observed</option>
+              <option value="PENDING">Pending</option>
+              <option value="FAILED">Failed</option>
+              <option value="EXPIRED">Expired</option>
+            </select>
+          </div>
+
+          <div className="md:col-span-2">
+            <select
+              aria-label="Filter by donation purpose"
+              value={purposeFilter}
+              onChange={(e) => setPurposeFilter(e.target.value)}
+              className="w-full rounded-xl border border-[#DFC99E] bg-[#FFFDF8] px-3 py-2 text-sm text-[#30251F] focus:border-[#702B32] focus:outline-none"
+            >
+              <option value="all">All Purposes</option>
+              {DONATION_PURPOSE_OPTIONS.map((p) => (
+                <option key={p} value={p}>
+                  {p}
+                </option>
+              ))}
             </select>
           </div>
 
@@ -291,9 +358,9 @@ export default function AdminDonations() {
                 <th className="px-4 py-3.5">Donor Details</th>
                 <th className="px-4 py-3.5">Purpose</th>
                 <th className="px-4 py-3.5">Amount</th>
-                <th className="px-4 py-3.5">Razorpay IDs</th>
+                <th className="px-4 py-3.5">Order / Payment / UTR</th>
                 <th className="px-4 py-3.5">Status</th>
-                <th className="px-4 py-3.5 text-right">Receipt</th>
+                <th className="px-4 py-3.5 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#EFE4CF]">
@@ -317,7 +384,7 @@ export default function AdminDonations() {
                         {row.receipt_number}
                       </p>
                       <p className="mt-1 text-xs text-[#7A604B]">
-                        {formatReceiptDate(row.verified_at ?? row.created_at)}
+                        {formatReceiptDate(row.paid_at ?? row.verified_at ?? row.created_at)}
                       </p>
                     </td>
                     <td className="px-4 py-3.5 align-top">
@@ -334,44 +401,61 @@ export default function AdminDonations() {
                       {formatInr(Number(row.amount_inr))}
                     </td>
                     <td className="px-4 py-3.5 align-top font-mono text-xs text-[#5E493C]">
-                      <div>Order: {row.razorpay_order_id}</div>
-                      {row.razorpay_payment_id && (
-                        <div className="mt-0.5 text-[#30251F]">Pay: {row.razorpay_payment_id}</div>
+                      <div>Order: {row.order_id}</div>
+                      {row.payment_id && (
+                        <div className="mt-0.5 text-[#30251F]">Ref: {row.payment_id}</div>
+                      )}
+                      {row.utr && (
+                        <div className="mt-0.5 font-semibold text-emerald-800">UTR: {row.utr}</div>
                       )}
                       {row.failure_reason && (
                         <div className="mt-0.5 font-sans text-red-700">{row.failure_reason}</div>
                       )}
                     </td>
                     <td className="px-4 py-3.5 align-top">
-                      <StatusBadge status={row.payment_status} verified={row.is_verified} />
+                      <StatusBadge
+                        status={row.payment_status}
+                        verified={row.is_verified}
+                        settlementStatus={row.settlement_status}
+                      />
                     </td>
                     <td className="px-4 py-3.5 text-right align-top">
-                      {row.is_verified && row.payment_status === 'captured' ? (
+                      <div className="flex items-center justify-end gap-1.5">
                         <button
                           type="button"
-                          onClick={() =>
-                            downloadDonationReceipt({
-                              receiptNumber: row.receipt_number,
-                              donorName: row.donor_name,
-                              amountInr: Number(row.amount_inr),
-                              currency: row.currency,
-                              purpose: row.purpose,
-                              razorpayOrderId: row.razorpay_order_id,
-                              razorpayPaymentId: row.razorpay_payment_id,
-                              verifiedAt: row.verified_at,
-                              createdAt: row.created_at,
-                              paymentMethod: row.payment_method,
-                              nonTaxDeductibleNotice: DEFAULT_NON_80G_NOTICE,
-                            })
-                          }
-                          className="inline-flex items-center gap-1 rounded-lg border border-[#D9A441] bg-[#FFF7E8] px-2.5 py-1.5 text-xs font-semibold text-[#702B32] transition hover:bg-[#EAD8B5]"
+                          onClick={() => setSelectedDonation(row)}
+                          className="rounded-lg border border-[#EAD8B5] px-2.5 py-1.5 text-xs font-semibold text-[#5E493C] hover:bg-[#FFF7E8]"
                         >
-                          <Download className="h-3.5 w-3.5" />
-                          Receipt
+                          Details
                         </button>
-                      ) : (
-                        <span className="text-xs text-[#9C8675]">Unverified</span>
-                      )}
+                        {isReconciledPaid(row) && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              downloadDonationReceipt({
+                                receiptNumber: row.receipt_number,
+                                donationId: row.id,
+                                donorName: row.donor_name,
+                                amountInr: Number(row.amount_inr),
+                                currency: row.currency,
+                                purpose: row.purpose,
+                                orderId: row.order_id,
+                                paymentId: row.payment_id,
+                                utr: row.utr,
+                                paidAt: row.paid_at,
+                                verifiedAt: row.verified_at,
+                                createdAt: row.created_at,
+                                paymentMethod: row.payment_method,
+                                nonTaxDeductibleNotice: DEFAULT_NON_80G_NOTICE,
+                              })
+                            }
+                            className="inline-flex items-center gap-1 rounded-lg border border-[#D9A441] bg-[#FFF7E8] px-2.5 py-1.5 text-xs font-semibold text-[#702B32] transition hover:bg-[#EAD8B5]"
+                          >
+                            <Download className="h-3.5 w-3.5" />
+                            Receipt
+                          </button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))
@@ -380,6 +464,98 @@ export default function AdminDonations() {
           </table>
         </div>
       </div>
+
+      {/* Individual Donation Detail Modal */}
+      {selectedDonation && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Donation Details"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+        >
+          <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-[#D9A441] bg-[#FFFDF8] p-6 shadow-xl">
+            <div className="flex items-start justify-between gap-4 border-b border-[#EFE4CF] pb-4">
+              <div>
+                <p className="font-mono text-xs font-bold text-[#8C5F18]">
+                  {selectedDonation.receipt_number}
+                </p>
+                <h2 className="font-display text-xl font-bold text-[#702B32]">
+                  {selectedDonation.donor_name}
+                </h2>
+              </div>
+              <button
+                type="button"
+                aria-label="Close details"
+                onClick={() => setSelectedDonation(null)}
+                className="rounded-lg p-1.5 text-[#6E4E3A] hover:bg-[#FFF7E8]"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <dl className="mt-4 divide-y divide-[#EFE4CF] text-sm">
+              <div className="flex justify-between gap-4 py-2">
+                <dt className="text-[#6E4E3A]">Amount</dt>
+                <dd className="font-bold text-[#702B32]">
+                  {formatInr(Number(selectedDonation.amount_inr))}
+                </dd>
+              </div>
+              <div className="flex justify-between gap-4 py-2">
+                <dt className="text-[#6E4E3A]">Purpose</dt>
+                <dd className="font-medium text-[#30251F]">{selectedDonation.purpose}</dd>
+              </div>
+              <div className="flex justify-between gap-4 py-2">
+                <dt className="text-[#6E4E3A]">Phone</dt>
+                <dd className="text-[#30251F]">{selectedDonation.donor_phone}</dd>
+              </div>
+              {selectedDonation.donor_email && (
+                <div className="flex justify-between gap-4 py-2">
+                  <dt className="text-[#6E4E3A]">Email</dt>
+                  <dd className="text-[#30251F]">{selectedDonation.donor_email}</dd>
+                </div>
+              )}
+              <div className="flex justify-between gap-4 py-2">
+                <dt className="text-[#6E4E3A]">Order ID</dt>
+                <dd className="font-mono text-xs text-[#30251F]">{selectedDonation.order_id}</dd>
+              </div>
+              <div className="flex justify-between gap-4 py-2">
+                <dt className="text-[#6E4E3A]">Payment Reference</dt>
+                <dd className="font-mono text-xs text-[#30251F]">
+                  {selectedDonation.payment_id ?? 'N/A'}
+                </dd>
+              </div>
+              <div className="flex justify-between gap-4 py-2">
+                <dt className="text-[#6E4E3A]">UTR</dt>
+                <dd className="font-mono text-xs text-[#30251F]">
+                  {selectedDonation.utr ?? 'N/A'}
+                </dd>
+              </div>
+              <div className="flex justify-between gap-4 py-2">
+                <dt className="text-[#6E4E3A]">Status / Settlement</dt>
+                <dd className="text-[#30251F]">
+                  {selectedDonation.payment_status} ({selectedDonation.settlement_status})
+                </dd>
+              </div>
+              <div className="flex justify-between gap-4 py-2">
+                <dt className="text-[#6E4E3A]">Created At</dt>
+                <dd className="text-[#30251F]">{formatReceiptDate(selectedDonation.created_at)}</dd>
+              </div>
+              {selectedDonation.paid_at && (
+                <div className="flex justify-between gap-4 py-2">
+                  <dt className="text-[#6E4E3A]">Paid At</dt>
+                  <dd className="text-[#30251F]">{formatReceiptDate(selectedDonation.paid_at)}</dd>
+                </div>
+              )}
+              {selectedDonation.notes && (
+                <div className="py-2">
+                  <dt className="text-[#6E4E3A]">Notes</dt>
+                  <dd className="mt-1 text-xs text-[#30251F]">{selectedDonation.notes}</dd>
+                </div>
+              )}
+            </dl>
+          </div>
+        </div>
+      )}
     </AdminLayout>
   );
 }

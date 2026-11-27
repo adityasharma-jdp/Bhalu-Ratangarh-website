@@ -1,4 +1,4 @@
-export const SUGGESTED_AMOUNTS_INR = [101, 251, 501, 1001, 2001] as const;
+export const SUGGESTED_AMOUNTS_INR = [51, 101, 251, 501, 1001] as const;
 
 export const DONATION_PURPOSES = [
   'General Village Development',
@@ -129,4 +129,12 @@ export function generateReceiptNumber(now = new Date()): string {
   const dd = String(now.getUTCDate()).padStart(2, '0');
   const randomSuffix = Math.random().toString(36).slice(2, 8).toUpperCase().padEnd(6, '0');
   return `BRG-${yyyy}${mm}${dd}-${randomSuffix}`;
+}
+
+export function generateOrderId(now = new Date()): string {
+  const yyyy = now.getUTCFullYear();
+  const mm = String(now.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(now.getUTCDate()).padStart(2, '0');
+  const randomSuffix = Math.random().toString(36).slice(2, 10).toUpperCase().padEnd(8, '0');
+  return `BRG-ORD-${yyyy}${mm}${dd}-${randomSuffix}`;
 }

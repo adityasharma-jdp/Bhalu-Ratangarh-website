@@ -17,6 +17,7 @@ const Videos = lazy(() => import('./pages/Videos'));
 const Contact = lazy(() => import('./pages/Contact'));
 const Community = lazy(() => import('./pages/Community'));
 const Donate = lazy(() => import('./pages/Donate'));
+const DonateStatus = lazy(() => import('./pages/DonateStatus'));
 const DirectoryDetail = lazy(() => import('./pages/DirectoryDetail'));
 const NotFound = lazy(() => import('./pages/NotFound'));
 
@@ -65,6 +66,7 @@ function PublicWebsiteShell() {
               <Route path="/contact" element={<Contact />} />
               <Route path="/community" element={<Community />} />
               <Route path="/donate" element={<Donate />} />
+              <Route path="/donate/status" element={<DonateStatus />} />
               <Route path="/directory/:slug" element={<DirectoryDetail />} />
               <Route path="*" element={<NotFound />} />
             </Routes>
