@@ -33,7 +33,6 @@ export default function AdminLogin() {
   const [email, setEmail] = useState(AUTHORIZED_ADMIN_EMAIL);
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
-  const [rememberSession, setRememberSession] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [resetSending, setResetSending] = useState(false);
   const [showSetupGuide, setShowSetupGuide] = useState(false);
@@ -253,16 +252,6 @@ export default function AdminLogin() {
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                <label className="inline-flex cursor-pointer items-center gap-2 text-[#30251F]/85">
-                  <input
-                    type="checkbox"
-                    checked={rememberSession}
-                    onChange={(e) => setRememberSession(e.target.checked)}
-                    className="h-4 w-4 rounded border-[#DFC89F] text-[#702B32] focus:ring-[#D9A441]"
-                  />
-                  <span>Keep session active securely</span>
-                </label>
-
                 <button
                   type="button"
                   onClick={handlePasswordReset}

@@ -40,6 +40,12 @@ as $$
     );
 $$;
 
+-- RLS policies on public tables invoke this helper for both anonymous reads
+-- (published rows) and authenticated CMS operations. Keep the schema out of
+-- PostgREST's exposed schemas; grant only the privileges required for policy use.
+grant usage on schema private to anon, authenticated;
+grant execute on function private.is_authorized_admin() to anon, authenticated;
+
 create or replace function private.set_updated_at()
 returns trigger
 language plpgsql

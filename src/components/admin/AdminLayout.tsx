@@ -7,6 +7,7 @@ import {
   MapPinned,
   Map as MapIcon,
   FileText,
+  HeartHandshake,
   UserCheck,
   LogOut,
   ExternalLink,
@@ -63,6 +64,12 @@ const ADMIN_NAV_ITEMS: NavItem[] = [
     label: 'Manage Location Map',
     hindiLabel: 'नक्शा प्रबंधन',
     icon: MapIcon,
+  },
+  {
+    to: '/admin/donations',
+    label: 'Manage Donations',
+    hindiLabel: 'ग्राम विकास दान',
+    icon: HeartHandshake,
   },
   {
     to: '/admin/village-info',

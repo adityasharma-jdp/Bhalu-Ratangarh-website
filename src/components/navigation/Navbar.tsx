@@ -12,6 +12,7 @@ const PRIMARY_NAV_ITEMS = [
   { label: 'Temples', to: '/temples' },
   { label: 'Gallery', to: '/gallery' },
   { label: 'Videos', to: '/videos' },
+  { label: 'Donate', to: '/donate' },
   { label: 'Contact', to: '/contact' },
 ];
 
@@ -19,6 +20,7 @@ const SECONDARY_MOBILE_ITEMS = [
   { label: 'Village Areas & Nagar', to: '/areas' },
   { label: 'Public Institutions', to: '/institutions' },
   { label: 'Community Contributions', to: '/community' },
+  { label: 'Support Village Fund', to: '/donate' },
   { label: 'Admin Portal', to: '/admin/login' },
 ];
 

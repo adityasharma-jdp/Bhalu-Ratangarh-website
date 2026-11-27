@@ -368,12 +368,126 @@ export type Database = {
         };
         Relationships: [];
       };
+      donations: {
+        Row: {
+          amount_inr: number;
+          amount_paise: number;
+          created_at: string;
+          currency: string;
+          donor_email: string | null;
+          donor_name: string;
+          donor_phone: string;
+          failure_reason: string | null;
+          id: string;
+          is_verified: boolean;
+          notes: string | null;
+          payment_method: string | null;
+          payment_status: string;
+          purpose: string;
+          razorpay_order_id: string;
+          razorpay_payment_id: string | null;
+          razorpay_signature: string | null;
+          receipt_number: string;
+          updated_at: string;
+          verified_at: string | null;
+        };
+        Insert: {
+          amount_inr?: number;
+          amount_paise: number;
+          created_at?: string;
+          currency?: string;
+          donor_email?: string | null;
+          donor_name: string;
+          donor_phone: string;
+          failure_reason?: string | null;
+          id?: string;
+          is_verified?: boolean;
+          notes?: string | null;
+          payment_method?: string | null;
+          payment_status?: string;
+          purpose: string;
+          razorpay_order_id: string;
+          razorpay_payment_id?: string | null;
+          razorpay_signature?: string | null;
+          receipt_number: string;
+          updated_at?: string;
+          verified_at?: string | null;
+        };
+        Update: {
+          amount_inr?: number;
+          amount_paise?: number;
+          created_at?: string;
+          currency?: string;
+          donor_email?: string | null;
+          donor_name?: string;
+          donor_phone?: string;
+          failure_reason?: string | null;
+          id?: string;
+          is_verified?: boolean;
+          notes?: string | null;
+          payment_method?: string | null;
+          payment_status?: string;
+          purpose?: string;
+          razorpay_order_id?: string;
+          razorpay_payment_id?: string | null;
+          razorpay_signature?: string | null;
+          receipt_number?: string;
+          updated_at?: string;
+          verified_at?: string | null;
+        };
+        Relationships: [];
+      };
+      webhook_events: {
+        Row: {
+          error_message: string | null;
+          event_id: string;
+          event_type: string;
+          id: string;
+          payload: Json;
+          processed_at: string | null;
+          processing_status: string;
+          razorpay_order_id: string | null;
+          razorpay_payment_id: string | null;
+          received_at: string;
+          signature_valid: boolean;
+        };
+        Insert: {
+          error_message?: string | null;
+          event_id: string;
+          event_type: string;
+          id?: string;
+          payload?: Json;
+          processed_at?: string | null;
+          processing_status?: string;
+          razorpay_order_id?: string | null;
+          razorpay_payment_id?: string | null;
+          received_at?: string;
+          signature_valid?: boolean;
+        };
+        Update: {
+          error_message?: string | null;
+          event_id?: string;
+          event_type?: string;
+          id?: string;
+          payload?: Json;
+          processed_at?: string | null;
+          processing_status?: string;
+          razorpay_order_id?: string | null;
+          razorpay_payment_id?: string | null;
+          received_at?: string;
+          signature_valid?: boolean;
+        };
+        Relationships: [];
+      };
     };
     Views: {
       [_ in never]: never;
     };
     Functions: {
-      [_ in never]: never;
+      get_public_donation_summary: {
+        Args: Record<PropertyKey, never>;
+        Returns: Json;
+      };
     };
     Enums: {
       [_ in never]: never;

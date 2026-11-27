@@ -10,6 +10,7 @@ const AdminAddPlace = lazy(() => import('../../pages/admin/AdminAddPlace'));
 const AdminPlaces = lazy(() => import('../../pages/admin/AdminPlaces'));
 const AdminLocationMap = lazy(() => import('../../pages/admin/AdminLocationMap'));
 const AdminVillageInfo = lazy(() => import('../../pages/admin/AdminVillageInfo'));
+const AdminDonations = lazy(() => import('../../pages/admin/AdminDonations'));
 const AdminProfile = lazy(() => import('../../pages/admin/AdminProfile'));
 
 function AdminLoader() {
@@ -33,6 +34,7 @@ export default function AdminRoutes() {
             <Route path="places" element={<AdminPlaces />} />
             <Route path="map" element={<AdminLocationMap />} />
             <Route path="village-info" element={<AdminVillageInfo />} />
+            <Route path="donations" element={<AdminDonations />} />
             <Route path="profile" element={<AdminProfile />} />
           </Route>
           <Route path="*" element={<Navigate to="/admin" replace />} />
